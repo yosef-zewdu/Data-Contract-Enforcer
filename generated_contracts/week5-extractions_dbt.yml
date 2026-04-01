@@ -1,0 +1,50 @@
+version: 2
+models:
+- name: week5-extractions
+  columns:
+  - name: event_id
+    tests:
+    - not_null
+    - unique
+  - name: event_type
+    tests:
+    - not_null
+  - name: aggregate_id
+    tests:
+    - not_null
+  - name: aggregate_type
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - Agent
+        - Document
+        - DocumentPackage
+  - name: sequence_number
+    tests:
+    - not_null
+  - name: payload
+    tests:
+    - not_null
+  - name: metadata
+    tests:
+    - not_null
+  - name: schema_version
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - '1.0'
+        - '2.0'
+  - name: occurred_at
+    tests:
+    - not_null
+    - dbt_utils.expression_is_true:
+        expression: try_cast(occurred_at as timestamp) is not null
+        severity: warn
+  - name: recorded_at
+    tests:
+    - not_null
+    - dbt_utils.expression_is_true:
+        expression: try_cast(recorded_at as timestamp) is not null
+        severity: warn

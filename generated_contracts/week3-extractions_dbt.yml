@@ -1,0 +1,62 @@
+version: 2
+models:
+- name: week3-extractions
+  columns:
+  - name: doc_id
+    tests:
+    - not_null
+  - name: source_path
+    tests:
+    - not_null
+  - name: source_hash
+    tests:
+    - not_null
+  - name: entities
+    tests:
+    - not_null
+  - name: extraction_model
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - docling-layout-extractor
+        - fast-text-extractor
+        - qwen-vl-extractor
+        - week3-extractor-strategy-b
+        - week3-extractor-strategy-c
+  - name: processing_time_ms
+    tests:
+    - not_null
+  - name: token_count_input
+    tests:
+    - not_null
+  - name: token_count_output
+    tests:
+    - not_null
+  - name: extracted_at
+    tests:
+    - not_null
+    - dbt_utils.expression_is_true:
+        expression: try_cast(extracted_at as timestamp) is not null
+        severity: warn
+  - name: fact_fact_id
+    tests:
+    - not_null
+    - unique
+  - name: fact_text
+    tests:
+    - not_null
+  - name: fact_entity_refs
+    tests:
+    - not_null
+  - name: fact_confidence
+    tests:
+    - not_null
+    - dbt_utils.expression_is_true:
+        expression: fact_confidence >= 0.0 and fact_confidence <= 1.0
+        severity: error
+  - name: fact_page_ref
+    tests: []
+  - name: fact_source_excerpt
+    tests:
+    - not_null
