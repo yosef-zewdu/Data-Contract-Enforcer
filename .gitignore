@@ -1,0 +1,12 @@
+.venv
+.vscode 
+.kiro
+.gitkeep
+.env
+
+
+.hypothesis/
+.pytest_cache
+*cache*
+demo
+TRP*
