@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -261,6 +262,9 @@ def _to_python(v: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 _UUID_PATTERN = r"^[0-9a-f-]{36}$"
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I
+)
 
 _DTYPE_TO_CONTRACT_TYPE: dict[str, str] = {
     "float64": "number",
@@ -323,13 +327,15 @@ def column_to_clause(profile: dict) -> dict:
         clause["minimum"] = 0.0
         clause["maximum"] = 1.0
 
-    # --- _id → uuid; _unique only when cardinality == all non-null rows ---
+    # --- _id → uuid only when sample values actually match the UUID pattern ---
     if name.endswith("_id"):
-        clause["format"] = "uuid"
-        clause["pattern"] = _UUID_PATTERN
-        non_null_count = total_count * (1.0 - null_fraction)
-        if non_null_count > 0 and cardinality >= non_null_count * 0.99:
-            clause["_unique"] = True  # internal marker; stripped before YAML write
+        non_empty_samples = [str(v) for v in sample_values if v is not None and str(v)]
+        if non_empty_samples and all(_UUID_RE.match(s) for s in non_empty_samples):
+            clause["format"] = "uuid"
+            clause["pattern"] = _UUID_PATTERN
+            non_null_count = total_count * (1.0 - null_fraction)
+            if non_null_count > 0 and cardinality >= non_null_count * 0.99:
+                clause["_unique"] = True  # internal marker; stripped before YAML write
 
     # --- _at → date-time ---
     if name.endswith("_at"):
