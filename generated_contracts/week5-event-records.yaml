@@ -1,0 +1,74 @@
+kind: DataContract
+apiVersion: v3.0.0
+id: week5-event-records
+info:
+  title: Week5 Event Records
+  version: 1.0.0
+  owner: week5-team
+  description: Auto-generated contract for week5-event-records. One record per row.
+servers:
+  local:
+    type: local
+    path: outputs/week5/events.jsonl
+    format: jsonl
+terms:
+  usage: Internal inter-system data contract.
+  limitations: Field types and formats must not change without a contract version
+    bump.
+schema:
+  event_id:
+    type: string
+    format: uuid
+    required: true
+    unique: true
+  event_type:
+    type: string
+    required: true
+  aggregate_id:
+    type: string
+    format: uuid
+    required: true
+  aggregate_type:
+    type: string
+    enum:
+    - Agent
+    - DocumentPackage
+    - Document
+    required: true
+  sequence_number:
+    type: integer
+    required: true
+  payload:
+    type: string
+    required: true
+  metadata:
+    type: string
+    required: true
+  schema_version:
+    type: string
+    enum:
+    - '1.0'
+    - '2.0'
+    required: true
+  occurred_at:
+    type: string
+    format: date-time
+    required: true
+  recorded_at:
+    type: string
+    format: date-time
+    required: true
+quality:
+  type: SodaChecks
+  specification:
+    checks for records:
+    - missing_count(event_id) = 0
+    - duplicate_count(event_id) = 0
+    - row_count >= 1
+lineage:
+  upstream: []
+  downstream_nodes_from_lineage: []
+  registry_subscribers:
+  - week7-enforcer
+  note: Blast radius uses registry_subscribers as primary source. downstream_nodes_from_lineage
+    is enrichment only.
