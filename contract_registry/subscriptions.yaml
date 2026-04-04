@@ -1,0 +1,165 @@
+subscriptions:
+
+  # ── week1-intent-records → week2-digital-courtroom ──────────────────────────
+  # target_ref in every verdict_record points back to a code_refs[].file from
+  # an intent record; this is the Week 1 → Week 2 cross-record foreign key.
+  - contract_id: week1-intent-records
+    subscriber_id: week2-digital-courtroom
+    subscriber_team: week2
+    fields_consumed: [intent_id, description, code_refs, governance_tags]
+    breaking_fields:
+      - field: code_refs.file
+        reason: >
+          verdict_record.target_ref references code_refs[].file as a foreign key;
+          renaming or removing a file path makes the verdict unreachable and breaks
+          all cross-record lookups in the courtroom evaluation pipeline
+      - field: intent_id
+        reason: >
+          primary key referenced by the courtroom's verdict-to-intent join;
+          UUID namespace or format change breaks all verdict lookups keyed on this id
+    validation_mode: AUDIT
+    registered_at: '2025-01-10T08:00:00Z'
+    contact: week2-team@org.com
+
+  # ── week2-verdict-records → week7-enforcer ──────────────────────────────────
+  # The AI Extensions output schema violation rate check monitors overall_verdict.
+  # overall_score is cross-validated arithmetically against scores[].score.
+  - contract_id: week2-verdict-records
+    subscriber_id: week7-enforcer
+    subscriber_team: week7
+    fields_consumed: [verdict_id, overall_verdict, overall_score, confidence, evaluated_at]
+    breaking_fields:
+      - field: overall_verdict
+        reason: >
+          the AI extensions output schema violation rate check counts records where
+          overall_verdict is not in {PASS, FAIL, WARN}; any enum expansion or rename
+          (e.g. PASS → APPROVED) is mis-classified as a violation and inflates the
+          violation rate metric reported in enforcer_report.ai_risk.output_violation_rate
+      - field: overall_score
+        reason: >
+          the enforcer cross-validates overall_score against the arithmetic mean of
+          scores[].score; a scale change from 1-5 to 0-100 causes every verdict to
+          fail the arithmetic check and be flagged as a schema violation
+    validation_mode: AUDIT
+    registered_at: '2025-01-10T08:30:00Z'
+    contact: week7-team@org.com
+
+  # ── week3-document-refinery-extractions → week4-cartographer ────────────────
+  # Stable, production dependency. doc_id and confidence drive node construction
+  # and ranking in the lineage graph.
+  - contract_id: week3-document-refinery-extractions
+    subscriber_id: week4-cartographer
+    subscriber_team: week4
+    fields_consumed: [doc_id, extracted_facts, extraction_model]
+    breaking_fields:
+      - field: extracted_facts.confidence
+        reason: >
+          used for node ranking in lineage graph; scale change from 0.0-1.0 to 0-100
+          inverts the ranking of low-confidence vs high-confidence nodes
+      - field: doc_id
+        reason: >
+          primary key used as node_id identity string in lineage graph; rename or
+          format change breaks all node lookups
+    validation_mode: ENFORCE
+    registered_at: '2025-01-10T09:00:00Z'
+    contact: week4-team@org.com
+
+  # ── week3-document-refinery-extractions → week7-enforcer ────────────────────
+  # The enforcer runs statistical drift checks over confidence and uses source_hash
+  # as the snapshot deduplication key.
+  - contract_id: week3-document-refinery-extractions
+    subscriber_id: week7-enforcer
+    subscriber_team: week7
+    fields_consumed: [doc_id, source_hash, extracted_facts, entities, extraction_model, extracted_at]
+    breaking_fields:
+      - field: extracted_facts.confidence
+        reason: >
+          statistical drift baseline is computed over confidence values; scale change
+          from 0.0-1.0 to 0-100 causes the drift detector to flag every record as a
+          3-sigma outlier and invalidates the stored baseline in schema_snapshots/baselines.json
+      - field: source_hash
+        reason: >
+          used as the snapshot_id (sha256 of input JSONL) in validation reports;
+          format change breaks deduplication and idempotency checks that prevent
+          duplicate validation runs in the enforcer pipeline
+    validation_mode: AUDIT
+    registered_at: '2025-01-10T09:15:00Z'
+    contact: week7-team@org.com
+
+  # ── week4-lineage-snapshots → week7-enforcer ────────────────────────────────
+  # Stable dependency. Lineage graph is used for blame-chain attribution and
+  # transitive blast-radius computation.
+  - contract_id: week4-lineage-snapshots
+    subscriber_id: week7-enforcer
+    subscriber_team: week7
+    fields_consumed: [snapshot_id, git_commit, nodes, edges, captured_at]
+    breaking_fields:
+      - field: git_commit
+        reason: >
+          blame chain attribution passes git_commit to git log as the boundary ref;
+          anything other than a 40-char hex string causes the git rev-parse call to
+          exit non-zero and raises GitCommandError, halting attribution entirely
+      - field: nodes.node_id
+        reason: >
+          transitive blast-radius traversal indexes the graph by node_id string;
+          format change breaks the set-membership lookups that populate
+          violation_log.blast_radius.transitive_nodes
+      - field: edges.relationship
+        reason: >
+          relationship enum is used to filter IMPORTS/CALLS paths when counting
+          lineage hops for the blame confidence score formula; unknown values are
+          silently skipped, understating contamination_depth and inflating
+          blame confidence_score
+    validation_mode: ENFORCE
+    registered_at: '2025-01-10T09:30:00Z'
+    contact: week7-team@org.com
+
+  # ── week5-event-records → week7-enforcer ────────────────────────────────────
+  # Stable dependency. Event fields drive the enforcer's sequence monotonicity
+  # check and the event-type breakdown in the report.
+  - contract_id: week5-event-records
+    subscriber_id: week7-enforcer
+    subscriber_team: week7
+    fields_consumed: [event_id, event_type, aggregate_id, sequence_number, metadata, schema_version, occurred_at, recorded_at]
+    breaking_fields:
+      - field: event_type
+        reason: >
+          PascalCase value is used as the grouping key in violations_by_severity
+          event-type breakdown; a format change (e.g. PascalCase → snake_case) creates
+          new unrecognised categories and breaks the enforcer report's event-type count
+      - field: sequence_number
+        reason: >
+          monotonicity check compares sequence_number numerically across records grouped
+          by aggregate_id; type change from integer to string breaks the numeric
+          comparison and silently misses out-of-order delivery violations
+    validation_mode: ENFORCE
+    registered_at: '2025-01-10T09:45:00Z'
+    contact: week7-team@org.com
+
+  # ── langsmith-traces → week7-enforcer ───────────────────────────────────────
+  # Stable dependency. Token counts and run_type drive the AI risk metrics
+  # in the enforcer report.
+  - contract_id: langsmith-traces
+    subscriber_id: week7-enforcer
+    subscriber_team: week7
+    fields_consumed: [id, run_type, start_time, end_time, total_tokens, prompt_tokens, completion_tokens, total_cost, session_id]
+    breaking_fields:
+      - field: run_type
+        reason: >
+          used to filter llm-type runs for the embedding drift check; a value outside
+          the enum {llm, chain, tool, retriever, embedding} causes those runs to be
+          excluded from cost and drift aggregations, understating the ai_risk metrics
+          in enforcer_report.ai_risk
+      - field: total_tokens
+        reason: >
+          the ai_extensions check validates that total_tokens == prompt_tokens +
+          completion_tokens; a pre-aggregated value that violates this invariant
+          triggers a contract violation and inflates the output_violation_rate counter
+      - field: total_cost
+        reason: >
+          aggregated for the ai_risk cost summary in the enforcer report; null values
+          default to 0.0 and silently underreport cost rather than raising an error,
+          masking runaway spend that the enforcer is meant to detect
+    validation_mode: ENFORCE
+    registered_at: '2025-01-10T10:00:00Z'
+    contact: week7-team@org.com
