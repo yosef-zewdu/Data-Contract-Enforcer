@@ -1,0 +1,66 @@
+version: 2
+models:
+- name: week1_intent_records
+  description: Auto-generated contract for week1-intent-records. Schema reflects records
+    flattened on the 'code_refs' array field. Column names prefixed 'code_refs_' correspond
+    to nested item fields.
+  columns:
+  - name: intent_id
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - 0b7226b9-e87a-5386-b8b3-16b6c5bcb19b
+        - 858ad923-270a-5df6-8311-0488ab346837
+        - df5d5ead-2d5c-59df-837c-234817d5f12c
+        - 9fbb9ae2-29e8-592b-8fb4-e408d604f5ea
+  - name: description
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - testing PRD
+        - Updating project dependencies
+        - Updating project documentation
+        - Updating project bot
+  - name: governance_tags
+    tests:
+    - not_null
+  - name: created_at
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - '2026-02-21T19:01:30.984000+00:00'
+  - name: code_refs_file
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - tests
+        - requirements.txt
+        - pyproject.toml
+        - README.md
+        - bot.py
+  - name: code_refs_line_start
+    tests:
+    - not_null
+  - name: code_refs_line_end
+    tests:
+    - not_null
+  - name: code_refs_symbol
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - tests
+        - requirements
+        - pyproject
+        - README
+        - bot
+  - name: code_refs_confidence
+    tests:
+    - not_null
+    - dbt_utils.accepted_range:
+        min_value: 0.0
+        max_value: 1.0
