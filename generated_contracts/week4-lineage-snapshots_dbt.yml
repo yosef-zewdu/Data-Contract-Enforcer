@@ -1,0 +1,48 @@
+version: 2
+models:
+- name: week4_lineage_snapshots
+  description: Auto-generated contract for week4-lineage-snapshots. Schema reflects
+    records flattened on the 'nodes' array field. Column names prefixed 'nodes_' correspond
+    to nested item fields.
+  columns:
+  - name: snapshot_id
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - 105adfb8-8139-471d-822c-b84d02bc0123
+  - name: codebase_root
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - /home/yosef/Desktop/intensive/DocumentIntelligenceRefinery
+  - name: git_commit
+    tests:
+    - not_null
+  - name: edges
+    tests:
+    - not_null
+  - name: captured_at
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - '2026-04-03T11:58:45.047746+00:00'
+  - name: nodes_node_id
+    tests:
+    - not_null
+  - name: nodes_type
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - TABLE
+        - PIPELINE
+        - FILE
+  - name: nodes_label
+    tests:
+    - not_null
+  - name: nodes_metadata
+    tests:
+    - not_null
