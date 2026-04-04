@@ -23,6 +23,7 @@ schema:
     unique: true
   event_type:
     type: string
+    pattern: ^[A-Z][a-zA-Z]+$
     required: true
   aggregate_id:
     type: string
