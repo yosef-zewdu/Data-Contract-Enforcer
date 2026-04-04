@@ -82,34 +82,43 @@ def load_all_reports(reports_dir: str) -> list[dict]:
 
 def compute_health_score(reports: list[dict]) -> tuple[int, list[dict]]:
     """
-    Collect all result entries with status FAIL or ERROR across all reports.
-    Deductions: CRITICAL → 20, HIGH → 10, MEDIUM → 5, LOW → 1, WARNING → 1.
-    Start at 100, subtract, clamp to 0–100.
-    Returns (score, all_failing_results).
+    Health score formula (rubric):
+      base = (checks_passed / total_checks) × 100
+      then subtract: CRITICAL → 20, HIGH → 10, MEDIUM → 5, LOW/WARNING → 1
+      clamp to 0–100.
 
+    Returns (score, all_failing_results).
     Each failing result is augmented with '_contract_id' from its parent report.
     """
     failing: list[dict] = []
-    score = 100
+    total_checks = 0
+    passed_checks = 0
+    severity_deductions = 0
 
     for report in reports:
         contract_id = report.get("contract_id", "unknown")
         all_results = report.get("results", [])
-        # Max records_failing across all results in this report — proxy for batch size.
-        # Used to replace 0 on statistical_drift checks (drift is batch-wide, not row-level).
         report_max_records = max(
             (r.get("records_failing", 0) for r in all_results), default=0
         )
         for result in all_results:
-            if result.get("status") in ("FAIL", "ERROR"):
+            total_checks += 1
+            status = result.get("status")
+            if status == "PASS":
+                passed_checks += 1
+            else:
                 augmented = dict(result)
                 augmented["_contract_id"] = contract_id
                 augmented["_report_max_records"] = report_max_records
                 failing.append(augmented)
                 severity = result.get("severity", "LOW").upper()
-                score -= _SEVERITY_DEDUCTIONS.get(severity, 1)
+                severity_deductions += _SEVERITY_DEDUCTIONS.get(severity, 1)
 
-    score = max(0, min(100, score))
+    if total_checks == 0:
+        return 100, failing
+
+    base = (passed_checks / total_checks) * 100
+    score = int(max(0, min(100, base - severity_deductions)))
     return score, failing
 
 
