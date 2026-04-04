@@ -1,0 +1,76 @@
+kind: DataContract
+apiVersion: v3.0.0
+id: week4-lineage-snapshots
+info:
+  title: Week4 Lineage Snapshots
+  version: 1.0.0
+  owner: week4-team
+  description: Auto-generated contract for week4-lineage-snapshots. Schema reflects
+    records flattened on the 'nodes' array field. Column names prefixed 'nodes_' correspond
+    to nested item fields.
+servers:
+  local:
+    type: local
+    path: outputs/week4/lineage_snapshots.jsonl
+    format: jsonl
+terms:
+  usage: Internal inter-system data contract.
+  limitations: Field types and formats must not change without a contract version
+    bump.
+schema:
+  snapshot_id:
+    type: string
+    format: uuid
+    enum:
+    - 105adfb8-8139-471d-822c-b84d02bc0123
+    required: true
+  codebase_root:
+    type: string
+    enum:
+    - /home/yosef/Desktop/intensive/DocumentIntelligenceRefinery
+    required: true
+  git_commit:
+    type: string
+    pattern: ^[0-9a-f]{40}$
+    required: true
+  edges:
+    type: string
+    required: true
+  captured_at:
+    type: string
+    format: date-time
+    enum:
+    - '2026-04-03T11:58:45.047746+00:00'
+    required: true
+  nodes_node_id:
+    type: string
+    format: uuid
+    required: true
+    unique: true
+  nodes_type:
+    type: string
+    enum:
+    - TABLE
+    - PIPELINE
+    - FILE
+    required: true
+  nodes_label:
+    type: string
+    required: true
+  nodes_metadata:
+    type: string
+    required: true
+quality:
+  type: SodaChecks
+  specification:
+    checks for snapshots:
+    - missing_count(nodes_node_id) = 0
+    - duplicate_count(nodes_node_id) = 0
+    - row_count >= 1
+lineage:
+  upstream: []
+  downstream_nodes_from_lineage: []
+  registry_subscribers:
+  - week7-enforcer
+  note: Blast radius uses registry_subscribers as primary source. downstream_nodes_from_lineage
+    is enrichment only.

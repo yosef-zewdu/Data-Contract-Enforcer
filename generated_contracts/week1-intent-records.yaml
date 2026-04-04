@@ -1,0 +1,91 @@
+kind: DataContract
+apiVersion: v3.0.0
+id: week1-intent-records
+info:
+  title: Week1 Intent Records
+  version: 1.0.0
+  owner: week1-team
+  description: Auto-generated contract for week1-intent-records. Schema reflects records
+    flattened on the 'code_refs' array field. Column names prefixed 'code_refs_' correspond
+    to nested item fields.
+servers:
+  local:
+    type: local
+    path: outputs/week1/intent_records.jsonl
+    format: jsonl
+terms:
+  usage: Internal inter-system data contract.
+  limitations: confidence must remain in 0.0-1.0 float range.
+schema:
+  intent_id:
+    type: string
+    format: uuid
+    enum:
+    - 0b7226b9-e87a-5386-b8b3-16b6c5bcb19b
+    - 858ad923-270a-5df6-8311-0488ab346837
+    - df5d5ead-2d5c-59df-837c-234817d5f12c
+    - 9fbb9ae2-29e8-592b-8fb4-e408d604f5ea
+    required: true
+  description:
+    type: string
+    enum:
+    - testing PRD
+    - Updating project dependencies
+    - Updating project documentation
+    - Updating project bot
+    required: true
+  governance_tags:
+    type: string
+    required: true
+  created_at:
+    type: string
+    format: date-time
+    enum:
+    - '2026-02-21T19:01:30.984000+00:00'
+    required: true
+  code_refs_file:
+    type: string
+    enum:
+    - tests
+    - requirements.txt
+    - pyproject.toml
+    - README.md
+    - bot.py
+    required: true
+  code_refs_line_start:
+    type: integer
+    required: true
+  code_refs_line_end:
+    type: integer
+    required: true
+  code_refs_symbol:
+    type: string
+    enum:
+    - tests
+    - requirements
+    - pyproject
+    - README
+    - bot
+    required: true
+  code_refs_confidence:
+    type: number
+    minimum: 0.0
+    maximum: 1.0
+    description: Confidence score. MUST be float 0.0-1.0. BREAKING CHANGE if changed
+      to 0-100 scale. Statistical drift check will catch scale change even if type
+      check passes.
+    required: true
+quality:
+  type: SodaChecks
+  specification:
+    checks for records:
+    - missing_count(intent_id) = 0
+    - duplicate_count(intent_id) = 0
+    - row_count >= 1
+lineage:
+  upstream: []
+  downstream_nodes_from_lineage: []
+  registry_subscribers:
+  - week2-digital-courtroom
+  note: Blast radius uses registry_subscribers as primary source. downstream_nodes_from_lineage
+    is enrichment only.

@@ -1,0 +1,57 @@
+version: 2
+models:
+- name: week3_document_refinery_extractions
+  description: Auto-generated contract for week3-document-refinery-extractions. Schema
+    reflects records flattened on the 'extracted_facts' array field. Column names
+    prefixed 'extracted_facts_' correspond to nested item fields.
+  columns:
+  - name: doc_id
+    tests:
+    - not_null
+  - name: source_path
+    tests:
+    - not_null
+  - name: source_hash
+    tests:
+    - not_null
+  - name: entities
+    tests:
+    - not_null
+  - name: extraction_model
+    tests:
+    - not_null
+  - name: processing_time_ms
+    tests:
+    - not_null
+  - name: token_count
+    tests:
+    - not_null
+  - name: extracted_at
+    tests:
+    - not_null
+  - name: extracted_facts_fact_id
+    tests:
+    - not_null
+  - name: extracted_facts_text
+    tests:
+    - not_null
+  - name: extracted_facts_entity_refs
+    tests:
+    - not_null
+  - name: extracted_facts_confidence
+    tests:
+    - not_null
+    - dbt_utils.accepted_range:
+        min_value: 0.0
+        max_value: 1.0
+  - name: extracted_facts_source_excerpt
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - Extraction via Strategy B
+        - Extraction via Strategy C
+        - Extraction via Strategy A
+        - Page 0 extraction via Strategy C
+        - Page 1 extraction via Strategy C
+        - Page 2 extraction via Strategy C

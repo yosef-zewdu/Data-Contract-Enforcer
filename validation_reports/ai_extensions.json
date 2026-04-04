@@ -1,0 +1,21 @@
+{
+  "generated_at": "2026-04-04T13:56:24.039280+00:00",
+  "embedding_drift": {
+    "status": "BASELINE_SET",
+    "drift_score": 0.0,
+    "message": "Baseline established from 51 texts. Run again to detect drift."
+  },
+  "prompt_input_validation": {
+    "valid": 0,
+    "quarantined": 41,
+    "quarantine_path": "outputs/quarantine/quarantine.jsonl"
+  },
+  "output_violation_rate": {
+    "total_records": 1,
+    "violations": 0,
+    "violation_rate": 0.0,
+    "baseline_rate": null,
+    "trend": "stable",
+    "status": "PASS"
+  }
+}

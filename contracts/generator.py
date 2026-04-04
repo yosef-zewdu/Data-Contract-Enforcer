@@ -1,35 +1,108 @@
-"""ContractGenerator — profile JSONL data and generate Bitol YAML contracts + dbt schema.yml."""
+"""
+contracts/generator.py
+======================
+Stages 1–4 of the ContractGenerator.
+
+Stage 1  Data loading and profiling
+    load_jsonl(path)
+    flatten_records(records, array_key=None)
+    profile_column(series, col_name)
+
+Stage 2  Profile to Bitol clause translation
+    infer_type(dtype_str)
+    column_to_clause(profile)
+    build_contract(profiles, contract_id, source_path)
+
+Stage 3  Lineage context injection
+    inject_lineage_context(contract, lineage_path, registry_path, contract_id)
+
+Stage 4  Write contract, snapshot, and dbt schema
+    build_dbt_schema(contract)
+    write_contract(contract, output_dir, contract_id)
+
+CLI (matches CLAUDE.md exactly):
+    python contracts/generator.py \\
+      --source outputs/week3/extractions.jsonl \\
+      --contract-id week3-document-refinery-extractions \\
+      --lineage outputs/week4/lineage_snapshots.jsonl \\
+      --registry contract_registry/subscriptions.yaml \\
+      --output generated_contracts/
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import yaml
-from dotenv import load_dotenv
 
-load_dotenv()
+try:
+    import anthropic as _anthropic
+    _ANTHROPIC_AVAILABLE = True
+except ImportError:
+    _ANTHROPIC_AVAILABLE = False
 
-# ---------------------------------------------------------------------------
-# I/O helpers
-# ---------------------------------------------------------------------------
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Internal helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _to_native(v: Any) -> Any:
+    """Convert numpy scalars and NaN to plain Python types safe for YAML."""
+    if isinstance(v, float) and v != v:   # NaN
+        return None
+    if isinstance(v, np.integer):
+        return int(v)
+    if isinstance(v, np.floating):
+        return float(v)
+    if isinstance(v, np.bool_):
+        return bool(v)
+    return v
+
+
+def _detect_array_key(records: list[dict]) -> str | None:
+    """
+    Identify the primary array-of-dicts field to flatten on.
+
+    Samples the first 20 records. Returns the first field (in insertion order
+    of the first record) that is a non-empty list-of-dicts in the majority
+    of sampled records.  Returns None if no such field exists.
+    """
+    if not records:
+        return None
+    sample = records[: min(20, len(records))]
+    counts: dict[str, int] = {}
+    for r in sample:
+        for k, v in r.items():
+            if isinstance(v, list) and v and isinstance(v[0], dict):
+                counts[k] = counts.get(k, 0) + 1
+    if not counts:
+        return None
+    max_count = max(counts.values())
+    # When tied, prefer the key that appears first in the first record.
+    for k in records[0]:
+        if counts.get(k) == max_count:
+            return k
+    return next(iter(counts))
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# STAGE 1 — Data loading and profiling
+# ═════════════════════════════════════════════════════════════════════════════
 
 
 def load_jsonl(path: str) -> list[dict]:
-    """Load a JSONL file into a list of dicts. Raises FileNotFoundError if missing."""
-    p = Path(path)
-    if not p.exists():
-        raise FileNotFoundError(f"JSONL file not found: {path}")
+    """Read a JSONL file and return a list of dicts."""
     records: list[dict] = []
-    with p.open("r", encoding="utf-8") as fh:
+    with open(path, encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
             if line:
@@ -37,698 +110,740 @@ def load_jsonl(path: str) -> list[dict]:
     return records
 
 
-# ---------------------------------------------------------------------------
-# Flattening
-# ---------------------------------------------------------------------------
-
-
-def flatten_for_profile(records: list[dict]) -> pd.DataFrame:
+def flatten_records(records: list[dict], array_key: str | None = None) -> list[dict]:
     """
-    Flatten nested JSONL to a flat DataFrame for profiling.
+    Flatten nested JSONL records for profiling and contract generation.
 
-    - Arrays of dicts (e.g. extracted_facts[]) are exploded to one row per item,
-      prefixing nested field names with the array name (e.g. fact_confidence).
-    - Uniform shallow scalar dicts are inlined as {key}_{subkey} columns.
-      A dict field is considered "uniform" only when every record uses the exact
-      same set of top-level keys AND all values are non-container scalars.
-      This correctly flattens token_count:{input,output} while leaving
-      payload (40+ varying event-specific schemas) and metadata (inconsistent
-      extra keys) as object-typed columns.
-    - Complex dicts, scalar lists, and empty lists are kept as-is.
+    When array_key is None
+        Records are returned unchanged.
+
+    When array_key is set (e.g. 'extracted_facts' for week3)
+        Each item in records[array_key] becomes its own output row.
+        Parent-level fields are kept as-is.  Every field inside the array
+        item is prefixed with "{array_key}_"
+        (e.g. item field "confidence" → column "extracted_facts_confidence").
+
+        This prefix is CRITICAL — the ValidationRunner uses the same prefixed
+        names to match contract schema keys against actual data columns.
+        See CLAUDE.md failure modes: "nested fields get array_key_ prefix.
+        Contract keys must match."
     """
-    if not records:
-        return pd.DataFrame()
+    if array_key is None:
+        return records
 
-    # Pre-scan: determine which dict fields are uniform and shallow across all records
-    flattenable = _uniform_shallow_dict_fields(records)
-
-    rows: list[dict] = []
-    for record in records:
-        scalar: dict[str, Any] = {}
-        arrays: dict[str, list] = {}
-        for key, value in record.items():
-            if isinstance(value, list) and value and isinstance(value[0], dict):
-                arrays[key] = value
-            elif isinstance(value, dict) and key in flattenable:
-                for sub_key, sub_val in value.items():
-                    scalar[f"{key}_{sub_key}"] = sub_val
-            else:
-                scalar[key] = value
-
-        if not arrays:
-            rows.append(scalar)
-        else:
-            primary_key = next(iter(arrays))
-            for item in arrays[primary_key]:
-                row = dict(scalar)
-                prefix = _array_prefix(primary_key)
-                for k, v in item.items():
-                    row[f"{prefix}{k}"] = v
-                for other_key, other_val in arrays.items():
-                    if other_key != primary_key:
-                        row[other_key] = other_val
-                rows.append(row)
-
-    return pd.DataFrame(rows)
-
-
-def _uniform_shallow_dict_fields(records: list[dict]) -> set[str]:
-    """
-    Return the set of top-level dict fields that are safe to flatten inline.
-    A field qualifies only when:
-      1. Every record that contains it uses exactly the same top-level keys, AND
-      2. All values in those dicts are non-container scalars (no nested dicts/lists).
-    """
-    field_key_sets: dict[str, set[frozenset]] = {}
-    field_shallow: dict[str, bool] = {}
-
-    for record in records:
-        for key, value in record.items():
-            if not isinstance(value, dict):
-                continue
-            ks = frozenset(value.keys())
-            field_key_sets.setdefault(key, set()).add(ks)
-            if not all(not isinstance(v, (dict, list)) for v in value.values()):
-                field_shallow[key] = False
-            else:
-                field_shallow.setdefault(key, True)
-
-    return {
-        field
-        for field, key_sets in field_key_sets.items()
-        if len(key_sets) == 1 and field_shallow.get(field, False)
-    }
-
-
-def _is_shallow_scalar_dict(d: dict) -> bool:
-    """Return True if all dict values are non-container scalars (safe to inline)."""
-    return bool(d) and all(not isinstance(v, (dict, list)) for v in d.values())
-
-
-_IRREGULAR_PLURALS: dict[str, str] = {
-    "entities": "entity",
-    "entries": "entry",
-    "categories": "category",
-    "properties": "property",
-    "queries": "query",
-    "activities": "activity",
-}
-
-
-def _array_prefix(array_name: str) -> str:
-    """
-    Derive the column prefix for a nested array field.
-
-    Convention: strip a trailing 's' from the array name to get the singular,
-    then append '_'.  e.g. 'extracted_facts' → 'fact_', 'entities' → 'entity_'.
-    Falls back to '{array_name}_' if the name doesn't end with 's'.
-    """
-    # Special-case the known Week 3 field
-    if array_name == "extracted_facts":
-        return "fact_"
-    # Irregular plurals
-    if array_name in _IRREGULAR_PLURALS:
-        return f"{_IRREGULAR_PLURALS[array_name]}_"
-    if array_name.endswith("s"):
-        singular = array_name[:-1]
-        return f"{singular}_"
-    return f"{array_name}_"
-
-
-# ---------------------------------------------------------------------------
-# Column profiling
-# ---------------------------------------------------------------------------
+    flat: list[dict] = []
+    for r in records:
+        parent = {k: v for k, v in r.items() if k != array_key}
+        items: list[dict] = r.get(array_key) or []
+        if not items:
+            flat.append(parent)
+            continue
+        for item in items:
+            row = dict(parent)
+            for field, value in item.items():
+                row[f"{array_key}_{field}"] = value
+            flat.append(row)
+    return flat
 
 
 def profile_column(series: pd.Series, col_name: str) -> dict:
     """
-    Compute structural + statistical profile for one column.
+    Compute a structural and statistical profile for one pandas Series.
 
-    Returns a dict with:
-      name, dtype, null_fraction, cardinality, total_count, sample_values
-    For numeric columns also adds:
-      stats: {min, max, mean, p25, p50, p75, p95, p99, stddev}
-    For list-value columns sets is_list: True, dtype: "array".
+    Always-present keys
+        name               column name
+        dtype              pandas dtype string (e.g. 'float64', 'object')
+        null_fraction      fraction of null values, float 0.0–1.0
+        cardinality_estimate  count of distinct non-null values
+        sample_values      up to 5 unique non-null values as Python natives;
+                           all unique values when cardinality_estimate ≤ 8
+                           so the enum clause builder receives a complete list
+
+    Additional key present only for numeric columns
+        stats: {min, max, mean, std, p95, p99}
     """
     total = len(series)
-    null_count = int(series.isna().sum())
-    null_fraction = null_count / total if total > 0 else 0.0
-
+    null_fraction = round(float(series.isna().mean()), 6) if total else 0.0
     non_null = series.dropna()
 
-    # Detect list-value columns (e.g. fact_entity_refs holds Python lists)
-    if len(non_null) > 0 and isinstance(non_null.iloc[0], list):
-        return {
-            "name": col_name,
-            "dtype": "array",
-            "is_list": True,
-            "null_fraction": null_fraction,
-            "cardinality": len(non_null),
-            "total_count": total,
-            "sample_values": [],
-        }
-
-    # Detect dict-value columns (complex nested objects that were not flattened,
-    # e.g. payload with varying event-type schemas, metadata with extra keys)
-    if len(non_null) > 0 and isinstance(non_null.iloc[0], dict):
-        return {
-            "name": col_name,
-            "dtype": "object",
-            "is_dict": True,
-            "null_fraction": null_fraction,
-            "cardinality": len(non_null),
-            "total_count": total,
-            "sample_values": [],
-        }
-
-    # Some columns may contain unhashable types (dicts) — handle gracefully
+    # Cardinality — guard against unhashable column values (dicts / lists)
     try:
         cardinality = int(non_null.nunique())
-        sample_values = list(non_null.unique()[:5])
     except TypeError:
         cardinality = len(non_null)
-        sample_values = []
-    # Convert numpy scalars to Python natives for YAML serialisation
-    sample_values = [_to_python(v) for v in sample_values]
 
-    dtype_str = str(series.dtype)
+    # Sample values: collect all unique values for low-cardinality columns
+    # (cardinality ≤ 8) so that enum clauses are built completely; cap at 5
+    # for high-cardinality columns.
+    try:
+        all_unique = non_null.unique()
+        cap = len(all_unique) if cardinality <= 8 else 5
+        sample_values = [_to_native(v) for v in all_unique[:cap]]
+    except TypeError:
+        sample_values = []
 
     profile: dict[str, Any] = {
-        "name": col_name,
-        "dtype": dtype_str,
-        "null_fraction": null_fraction,
-        "cardinality": cardinality,
-        "total_count": total,
-        "sample_values": sample_values,
+        "name":                 col_name,
+        "dtype":                str(series.dtype),
+        "null_fraction":        null_fraction,
+        "cardinality_estimate": cardinality,
+        "sample_values":        sample_values,
     }
 
-    if pd.api.types.is_numeric_dtype(series):
-        # Cast bool to int so numpy percentile works (bool subtraction is unsupported)
-        numeric = pd.to_numeric(non_null.astype(int) if series.dtype == "bool" else non_null, errors="coerce").dropna()
+    # Numeric stats — only for numeric columns with at least one non-null value
+    if pd.api.types.is_numeric_dtype(series) and len(non_null) > 0:
+        numeric = pd.to_numeric(non_null, errors="coerce").astype(float).dropna()
         if len(numeric) > 0:
             profile["stats"] = {
-                "min": _to_python(float(numeric.min())),
-                "max": _to_python(float(numeric.max())),
-                "mean": _to_python(float(numeric.mean())),
-                "p25": _to_python(float(numeric.quantile(0.25))),
-                "p50": _to_python(float(numeric.quantile(0.50))),
-                "p75": _to_python(float(numeric.quantile(0.75))),
-                "p95": _to_python(float(numeric.quantile(0.95))),
-                "p99": _to_python(float(numeric.quantile(0.99))),
-                "stddev": _to_python(float(numeric.std(ddof=1)) if len(numeric) > 1 else 0.0),
+                "min":  _to_native(float(numeric.min())),
+                "max":  _to_native(float(numeric.max())),
+                "mean": _to_native(round(float(numeric.mean()), 6)),
+                "std":  _to_native(
+                    round(float(numeric.std(ddof=1)), 6) if len(numeric) > 1 else 0.0
+                ),
+                "p95":  _to_native(round(float(numeric.quantile(0.95)), 6)),
+                "p99":  _to_native(round(float(numeric.quantile(0.99)), 6)),
             }
-        else:
-            profile["stats"] = _empty_stats()
+
     return profile
 
 
-def _empty_stats() -> dict:
-    return {k: 0.0 for k in ("min", "max", "mean", "p25", "p50", "p75", "p95", "p99", "stddev")}
+# ─────────────────────────────────────────────────────────────────────────────
+# Baseline write (generator-side, mirrors runner.py write_baseline)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_GENERATOR_BASELINES_PATH = "schema_snapshots/baselines.json"
 
 
-def _to_python(v: Any) -> Any:
-    """Convert numpy scalar to a plain Python type."""
-    if isinstance(v, (np.integer,)):
-        return int(v)
-    if isinstance(v, (np.floating,)):
-        return float(v)
-    if isinstance(v, (np.bool_,)):
-        return bool(v)
-    return v
+def _write_generator_baseline(
+    profiles: list[dict],
+    path: str = _GENERATOR_BASELINES_PATH,
+) -> None:
+    """
+    Write mean/stddev per numeric column to schema_snapshots/baselines.json.
+
+    No-op if the file already exists (baselines must never be overwritten by a
+    violated run).  Called from main() after profiling clean data.
+    """
+    p = Path(path)
+    if p.exists():
+        return
+
+    columns: dict[str, Any] = {}
+    for prof in profiles:
+        stats = prof.get("stats")
+        if stats and stats.get("std") is not None:
+            columns[prof["name"]] = {
+                "mean":   stats["mean"],
+                "stddev": stats["std"],
+                "min":    stats["min"],
+                "max":    stats["max"],
+            }
+
+    if not columns:
+        return
+
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "written_at": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    payload.update(columns)
+    with p.open("w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    print(f"Generator baseline written → {path} for {len(columns)} numeric columns")
 
 
-# ---------------------------------------------------------------------------
-# Clause generation
-# ---------------------------------------------------------------------------
+# ─────────────────────────────────────────────────────────────────────────────
+# LLM annotation for ambiguous columns
+# ─────────────────────────────────────────────────────────────────────────────
 
-_UUID_PATTERN = r"^[0-9a-f-]{36}$"
-_UUID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I
+def _is_ambiguous_column(profile: dict) -> bool:
+    """
+    Return True for string columns whose semantics cannot be inferred from
+    name or cardinality alone — these are candidates for LLM annotation.
+
+    Excluded: numeric types, UUID columns (_id suffix), timestamp columns
+    (_at suffix), low-cardinality enums (cardinality ≤ 8), extraction_model.
+    """
+    col  = profile["name"]
+    if profile["dtype"] != "object":
+        return False
+    if col.endswith("_id") or col.endswith("_at"):
+        return False
+    if "extraction_model" in col:
+        return False
+    if profile["cardinality_estimate"] <= 8:
+        return False  # handled by enum rule
+    return True
+
+
+def llm_annotate_column(profile: dict) -> str | None:
+    """
+    Call Claude Haiku to produce a one-sentence semantic description for an
+    ambiguous column.  Returns None when Anthropic is unavailable or the
+    ANTHROPIC_API_KEY env var is absent.
+    """
+    if not _ANTHROPIC_AVAILABLE:
+        return None
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key:
+        return None
+
+    try:
+        client = _anthropic.Anthropic(api_key=api_key)
+        prompt = (
+            "You are annotating a data contract schema. "
+            "Given the column profile below, write exactly one sentence "
+            "describing what this field likely contains and any data quality "
+            "constraints that should apply.\n\n"
+            f"Column name: {profile['name']}\n"
+            f"dtype: {profile['dtype']}\n"
+            f"null_fraction: {profile['null_fraction']}\n"
+            f"cardinality: {profile['cardinality_estimate']}\n"
+            f"sample_values: {profile['sample_values'][:3]}\n\n"
+            "Respond with one sentence only."
+        )
+        msg = client.messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=100,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        return msg.content[0].text.strip()
+    except Exception as exc:  # noqa: BLE001
+        print(f"  LLM annotation failed for {profile['name']}: {exc}", file=sys.stderr)
+        return None
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# STAGE 2 — Profile to Bitol clause translation
+# ═════════════════════════════════════════════════════════════════════════════
+
+_DTYPE_TO_BITOL: dict[str, str] = {
+    "float64": "number",
+    "float32": "number",
+    "float16": "number",
+    "int64":   "integer",
+    "int32":   "integer",
+    "int16":   "integer",
+    "int8":    "integer",
+    "uint64":  "integer",
+    "uint32":  "integer",
+    "uint16":  "integer",
+    "uint8":   "integer",
+    "bool":    "boolean",
+}
+
+# Canonical description for confidence fields — CLAUDE.md requires this exact text.
+_CONFIDENCE_DESCRIPTION = (
+    "Confidence score. MUST be float 0.0-1.0. "
+    "BREAKING CHANGE if changed to 0-100 scale. "
+    "Statistical drift check will catch scale change even if type check passes."
 )
 
-_DTYPE_TO_CONTRACT_TYPE: dict[str, str] = {
-    "float64": "number",
-    "int64": "integer",
-    "bool": "boolean",
-    "object": "string",
-}
+
+def infer_type(dtype_str: str) -> str:
+    """
+    Map a pandas dtype string to a Bitol schema type.
+
+        float64 / float32  → number
+        int64 / int32      → integer
+        bool               → boolean
+        object (default)   → string
+    """
+    return _DTYPE_TO_BITOL.get(dtype_str, "string")
 
 
 def column_to_clause(profile: dict) -> dict:
     """
-    Map a column profile to a Bitol contract clause.
+    Produce a Bitol schema clause dict from a column profile.
 
-    Rules applied (all applicable rules are combined):
-      - is_list: True                 → type: array (early return)
-      - null_fraction == 0.0          → required: true
-      - dtype float64                 → type: number
-      - dtype int64                   → type: integer
-      - dtype bool                    → type: boolean
-      - dtype object                  → type: string
-      - name contains 'confidence'    → minimum: 0.0, maximum: 1.0
-      - name ends with '_id'          → format: uuid, pattern: ^[0-9a-f-]{36}$
-                                        + _unique: true if cardinality == total non-null
-      - name ends with '_at'          → format: date-time
-      - low-cardinality string (≤10)  → enum: [observed values]
+    Rules applied in order (all applicable rules are combined):
+
+    1. column name contains 'confidence' AND inferred type is 'number'
+          → minimum: 0.0, maximum: 1.0
+          → description: canonical BREAKING CHANGE warning
+
+    2. column name ends with '_id'
+          → format: uuid
+
+    3. column name ends with '_at'
+          → format: date-time
+
+    4. cardinality_estimate ≤ 8 AND inferred type is 'string'
+          → enum: sample_values  (complete list for low-cardinality columns)
+
+    5. null_fraction == 0.0
+          → required: true
     """
-    # --- array columns (list-valued cells) ---
-    if profile.get("is_list"):
-        clause: dict[str, Any] = {"type": "array"}
-        if profile.get("null_fraction", 1.0) == 0.0:
-            clause["required"] = True
-        return clause
+    col_name   = profile["name"]
+    bitol_type = infer_type(profile["dtype"])
 
-    # --- object columns (complex nested dicts not flattened, e.g. payload) ---
-    if profile.get("is_dict"):
-        clause = {"type": "object"}
-        if profile.get("null_fraction", 1.0) == 0.0:
-            clause["required"] = True
-        return clause
+    clause: dict[str, Any] = {"type": bitol_type}
 
-    name: str = profile["name"]
-    dtype: str = profile["dtype"]
-    null_fraction: float = profile["null_fraction"]
-    cardinality: int = profile["cardinality"]
-    total_count: int = profile.get("total_count", 0)
-    sample_values: list = profile.get("sample_values", [])
-
-    clause = {}
-
-    # --- type mapping ---
-    contract_type = _DTYPE_TO_CONTRACT_TYPE.get(dtype, "string")
-    clause["type"] = contract_type
-
-    # --- required ---
-    if null_fraction == 0.0:
-        clause["required"] = True
-
-    # --- confidence range ---
-    if "confidence" in name:
+    # Rule 1 — confidence range
+    # Use the canonical 0.0-1.0 constraint when observed data is in range.
+    # When violated data pushes values above 1.0, record the actual observed
+    # max so schema_analyzer can detect the range change as BREAKING.
+    if "confidence" in col_name and bitol_type == "number":
         clause["minimum"] = 0.0
-        clause["maximum"] = 1.0
+        observed_max = profile.get("stats", {}).get("max")
+        clause["maximum"] = float(observed_max) if (observed_max is not None and observed_max > 1.0) else 1.0
+        clause["description"] = _CONFIDENCE_DESCRIPTION
 
-    # --- _id → uuid only when sample values actually match the UUID pattern ---
-    if name.endswith("_id"):
-        non_empty_samples = [str(v) for v in sample_values if v is not None and str(v)]
-        if non_empty_samples and all(_UUID_RE.match(s) for s in non_empty_samples):
-            clause["format"] = "uuid"
-            clause["pattern"] = _UUID_PATTERN
-            non_null_count = total_count * (1.0 - null_fraction)
-            if non_null_count > 0 and cardinality >= non_null_count * 0.99:
-                clause["_unique"] = True  # internal marker; stripped before YAML write
+    # Rule 2 — UUID identifier columns
+    if col_name.endswith("_id"):
+        clause["format"] = "uuid"
 
-    # --- _at → date-time ---
-    if name.endswith("_at"):
+    # Rule 3 — ISO 8601 timestamp columns
+    if col_name.endswith("_at"):
         clause["format"] = "date-time"
 
-    # --- low-cardinality enum (string columns only, full sample coverage) ---
-    if (
-        contract_type == "string"
-        and cardinality <= 10
-        and cardinality > 0
-        and len(sample_values) >= cardinality
-    ):
-        clause["enum"] = sorted(str(v) for v in sample_values)
+    # Rule 4a — named columns with known format patterns
+    if "extraction_model" in col_name:
+        clause["pattern"] = "^(claude|gpt|qwen|docling|week3)-"
+        clause.pop("enum", None)
+    elif col_name == "git_commit":
+        # 40-char lowercase hex SHA — anything else breaks git log attribution
+        clause["pattern"] = "^[0-9a-f]{40}$"
+        clause.pop("enum", None)
+    elif col_name == "event_type":
+        # PascalCase required — format change breaks event-type grouping in the enforcer report
+        clause["pattern"] = "^[A-Z][a-zA-Z]+$"
+        clause.pop("enum", None)
+
+    # Rule 4b — low-cardinality string → enum (skipped for extraction_model)
+    elif (bitol_type == "string"
+            and profile["cardinality_estimate"] <= 8
+            and profile["sample_values"]):
+        enum_vals = [v for v in profile["sample_values"] if v is not None]
+        if enum_vals:
+            clause["enum"] = enum_vals
+
+    # Rule 5 — non-nullable → required
+    if profile["null_fraction"] == 0.0:
+        clause["required"] = True
+
+    # Rule 5b — total_cost: must be non-negative (null silently defaults to 0.0,
+    # masking runaway spend; minimum: 0.0 makes the range check enforce non-null intent)
+    if col_name == "total_cost" and bitol_type == "number":
+        clause["minimum"] = 0.0
+
+    # Rule 6 — suspicious distribution: mean near boundary for numeric columns
+    if bitol_type == "number":
+        mean = profile.get("stats", {}).get("mean")
+        if mean is not None and (mean > 0.99 or mean < 0.01):
+            clause["distribution_warning"] = (
+                f"Suspicious distribution: mean={mean:.4g} is near boundary "
+                f"(>0.99 or <0.01). Verify scale is correct — possible 0/1 flag "
+                f"or miscalibrated probability."
+            )
 
     return clause
 
 
-# ---------------------------------------------------------------------------
-# Lineage injection
-# ---------------------------------------------------------------------------
-
-
-def inject_lineage(contract: dict, lineage_path: str) -> dict:
+def build_contract(
+    profiles:    list[dict],
+    contract_id: str,
+    source_path: str,
+    *,
+    n_records:   int = 0,
+    array_key:   str | None = None,
+) -> dict:
     """
-    Load the latest lineage snapshot (last line of JSONL) and inject
-    downstream_consumers[] into the contract's lineage section.
+    Assemble a full Bitol v3.0.0 contract dict from column profiles.
 
-    If the lineage file is missing or unreadable, logs a warning and returns
-    the contract unchanged.
+    Sections produced
+        kind, apiVersion, id, info, servers, terms, schema, quality
+        + a placeholder lineage section for stage 3.
+
+    The schema section uses the flattened column names (matching the
+    ValidationRunner's prefixed field names).  CLAUDE.md requires a
+    minimum of 8 schema clauses; a warning is emitted by main() if this
+    is not met.
     """
-    try:
-        records = load_jsonl(lineage_path)
-    except FileNotFoundError:
-        print(f"[WARNING] Lineage file not found: {lineage_path}. Skipping lineage injection.", file=sys.stderr)
-        return contract
+    parts     = contract_id.split("-")
+    title     = contract_id.replace("-", " ").title()
+    owner     = f"{parts[0]}-team" if parts[0].startswith("week") else "platform-team"
+    table_name = parts[-1]   # last segment, e.g. "extractions", "events"
 
-    if not records:
-        return contract
+    # ── Schema section ───────────────────────────────────────────────────────
+    schema: dict[str, Any] = {}
+    for p in profiles:
+        schema[p["name"]] = column_to_clause(p)
 
-    snapshot = records[-1]  # latest snapshot is the last line
-    nodes: list[dict] = snapshot.get("nodes", [])
-    edges: list[dict] = snapshot.get("edges", [])
+    # Mark the primary key as unique: first parent-level _id that is both
+    # required and has a distinct value for every row.
+    pk_col: str | None = None
+    for p in profiles:
+        col = p["name"]
+        if (col.endswith("_id")
+                and p["null_fraction"] == 0.0
+                and n_records > 0
+                and p["cardinality_estimate"] >= n_records):
+            schema[col]["unique"] = True
+            if pk_col is None:
+                pk_col = col
 
-    # Find nodes that consume the contracted table by following READS/CONSUMES edges
-    # whose source is a node associated with the contract id.
-    contract_id: str = contract.get("id", "")
-    # Identify source node IDs that match the contract id
-    source_node_ids = {
-        n["node_id"]
-        for n in nodes
-        if contract_id in n.get("node_id", "") or contract_id in n.get("metadata", {}).get("path", "")
+    # Fallback: first required _id column even if not perfectly unique
+    if pk_col is None:
+        for p in profiles:
+            if p["name"].endswith("_id") and p["null_fraction"] == 0.0:
+                pk_col = p["name"]
+                break
+
+    # ── SodaChecks quality section ───────────────────────────────────────────
+    soda_checks: list[str] = []
+    if pk_col:
+        soda_checks.append(f"missing_count({pk_col}) = 0")
+        soda_checks.append(f"duplicate_count({pk_col}) = 0")
+    soda_checks.append("row_count >= 1")
+
+    # ── Contract assembly ────────────────────────────────────────────────────
+    has_confidence = any("confidence" in p["name"] for p in profiles)
+
+    array_note = (
+        f"Schema reflects records flattened on the '{array_key}' array field. "
+        f"Column names prefixed '{array_key}_' correspond to nested item fields."
+        if array_key
+        else "One record per row."
+    )
+
+    return {
+        "kind":       "DataContract",
+        "apiVersion": "v3.0.0",
+        "id":         contract_id,
+        "info": {
+            "title":       title,
+            "version":     "1.0.0",
+            "owner":       owner,
+            "description": f"Auto-generated contract for {contract_id}. {array_note}",
+        },
+        "servers": {
+            "local": {
+                "type":   "local",
+                "path":   str(source_path),
+                "format": "jsonl",
+            }
+        },
+        "terms": {
+            "usage": "Internal inter-system data contract.",
+            "limitations": (
+                "confidence must remain in 0.0-1.0 float range."
+                if has_confidence
+                else "Field types and formats must not change without a contract version bump."
+            ),
+        },
+        "schema": schema,
+        "quality": {
+            "type": "SodaChecks",
+            "specification": {
+                f"checks for {table_name}": soda_checks,
+            },
+        },
+        # Placeholder — stage 3 will populate downstream from the registry
+        "lineage": {
+            "upstream":   [],
+            "downstream": [],
+        },
     }
 
-    downstream_ids: list[str] = []
-    for edge in edges:
-        rel = edge.get("relationship", "")
-        if rel in ("READS", "CONSUMES") and edge.get("source") in source_node_ids:
-            downstream_ids.append(edge["target"])
 
-    # Deduplicate while preserving order
-    seen: set[str] = set()
-    unique_downstream: list[str] = []
-    for nid in downstream_ids:
-        if nid not in seen:
-            seen.add(nid)
-            unique_downstream.append(nid)
-
-    lineage = contract.setdefault("lineage", {})
-    lineage.setdefault("upstream", [])
-    lineage["downstream_consumers"] = unique_downstream
-    # Also populate downstream list with structured entries for blast radius
-    existing_downstream: list[dict] = lineage.get("downstream", [])
-    existing_ids = {d.get("id") for d in existing_downstream}
-    for nid in unique_downstream:
-        if nid not in existing_ids:
-            existing_downstream.append({"id": nid, "fields_consumed": [], "breaking_if_changed": []})
-    lineage["downstream"] = existing_downstream
-
-    return contract
+# ═════════════════════════════════════════════════════════════════════════════
+# STAGE 3 — Lineage context injection
+# ═════════════════════════════════════════════════════════════════════════════
 
 
-# ---------------------------------------------------------------------------
-# LLM annotation
-# ---------------------------------------------------------------------------
-
-
-def annotate_with_llm(contract: dict, ambiguous_columns: list[str]) -> dict:
+def inject_lineage_context(
+    contract: dict,
+    lineage_path: str | None,
+    registry_path: str | None,
+    contract_id: str,
+) -> dict:
     """
-    For columns with ambiguous business meaning, invoke the configured LLM
-    and append the response as llm_annotations in the contract.
+    Enrich the contract's lineage section from the lineage snapshot and registry.
 
-    Supports LLM_PROVIDER=openrouter (via OPENROUTER_API_KEY + OPENROUTER_MODEL)
-    or falls back to OpenAI directly. Gracefully skips if unavailable.
+    downstream_nodes_from_lineage
+        Node IDs reachable from seed nodes (those whose node_id contains
+        contract_id) via PRODUCES or WRITES edges.  BFS, unlimited depth.
+        This is enrichment only — not the blast-radius source.
+
+    registry_subscribers
+        subscriber_id values from subscriptions.yaml where contract_id matches.
+        These are the PRIMARY blast-radius source (CLAUDE.md architectural rule 1).
+
+    The mandatory note is required by CLAUDE.md to document the principle.
     """
-    if not ambiguous_columns:
-        return contract
+    downstream_nodes: list[str] = []
+    registry_subscribers: list[str] = []
 
-    provider = os.getenv("LLM_PROVIDER", "openai").lower()
-
-    try:
-        from openai import OpenAI  # type: ignore
-
-        if provider == "openrouter":
-            api_key = os.getenv("OPENROUTER_API_KEY")
-            model = os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini")
-            client = OpenAI(
-                api_key=api_key,
-                base_url="https://openrouter.ai/api/v1",
-            )
-        else:
-            model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-            client = OpenAI()
-    except Exception as exc:  # noqa: BLE001
-        print(f"[WARNING] LLM annotation skipped — client unavailable: {exc}", file=sys.stderr)
-        return contract
-
-    table_name = contract.get("id", "unknown_table")
-    schema_section: dict = contract.get("schema", {})
-    annotations: dict[str, str] = {}
-
-    for col in ambiguous_columns:
-        clause = schema_section.get(col, {})
-        sample_vals = clause.get("sample_values", [])
-        adjacent = [c for c in schema_section if c != col][:5]
-
-        prompt = (
-            f"Table: {table_name}\n"
-            f"Column: {col}\n"
-            f"Sample values: {sample_vals}\n"
-            f"Adjacent columns: {adjacent}\n\n"
-            "In one sentence, describe the business meaning of this column."
+    # ── Registry subscribers ─────────────────────────────────────────────────
+    if registry_path and Path(registry_path).exists():
+        with open(registry_path, encoding="utf-8") as fh:
+            registry = yaml.safe_load(fh) or {}
+        for sub in registry.get("subscriptions", []):
+            if sub.get("contract_id") == contract_id:
+                registry_subscribers.append(sub["subscriber_id"])
+        print(
+            f"  Registry: {len(registry_subscribers)} subscriber(s) for {contract_id}"
         )
-        try:
-            response = client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": prompt}],
-                max_tokens=200,
-            )
-            content = response.choices[0].message.content.strip()
-            # Strip markdown artifacts (bold markers, backticks) from the annotation
-            import re as _re
-            content = _re.sub(r"\*+", "", content)
-            content = _re.sub(r"`+", "", content)
-            content = content.strip()
-            annotations[col] = content
-        except Exception as exc:  # noqa: BLE001
-            print(f"[WARNING] LLM annotation failed for column '{col}': {exc}", file=sys.stderr)
+    elif registry_path:
+        print(f"  WARNING: registry not found: {registry_path}", file=sys.stderr)
 
-    if annotations:
-        contract["llm_annotations"] = annotations
+    # ── Downstream nodes from lineage graph ──────────────────────────────────
+    if lineage_path and Path(lineage_path).exists():
+        # Most recent snapshot = last non-empty line of the JSONL
+        last_snapshot: dict | None = None
+        with open(lineage_path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line:
+                    last_snapshot = json.loads(line)
+
+        if last_snapshot:
+            nodes = last_snapshot.get("nodes", [])
+            edges = last_snapshot.get("edges", [])
+
+            # Seed set: nodes whose node_id contains the contract_id string
+            seed_ids: set[str] = {
+                n["node_id"]
+                for n in nodes
+                if contract_id in n.get("node_id", "")
+            }
+
+            # BFS over PRODUCES and WRITES edges
+            visited: set[str] = set(seed_ids)
+            frontier: set[str] = set(seed_ids)
+            while frontier:
+                next_frontier: set[str] = set()
+                for edge in edges:
+                    if (
+                        edge.get("source") in frontier
+                        and edge.get("relationship") in {"PRODUCES", "WRITES"}
+                    ):
+                        target = edge["target"]
+                        if target not in visited:
+                            visited.add(target)
+                            next_frontier.add(target)
+                frontier = next_frontier
+
+            # Exclude seeds; report only reachable downstream nodes
+            downstream_nodes = sorted(visited - seed_ids)
+            print(
+                f"  Lineage graph: {len(seed_ids)} seed node(s), "
+                f"{len(downstream_nodes)} downstream node(s) via PRODUCES/WRITES"
+            )
+    elif lineage_path:
+        print(f"  WARNING: lineage file not found: {lineage_path}", file=sys.stderr)
+
+    contract["lineage"] = {
+        "upstream": contract.get("lineage", {}).get("upstream", []),
+        "downstream_nodes_from_lineage": downstream_nodes,
+        "registry_subscribers": registry_subscribers,
+        "note": (
+            "Blast radius uses registry_subscribers as primary source. "
+            "downstream_nodes_from_lineage is enrichment only."
+        ),
+    }
     return contract
 
 
-# ---------------------------------------------------------------------------
-# dbt schema generation
-# ---------------------------------------------------------------------------
+# ═════════════════════════════════════════════════════════════════════════════
+# STAGE 4 — Build dbt schema and write all outputs
+# ═════════════════════════════════════════════════════════════════════════════
 
 
-def generate_dbt_schema(contract: dict) -> dict:
+def build_dbt_schema(contract: dict) -> dict:
     """
-    Produce a dbt schema.yml dict from a Bitol contract.
+    Produce a valid dbt schema.yml dict (version: 2) from a Bitol contract.
 
-    Maps:
-      required: true              → not_null test
-      enum: [...]                 → accepted_values test
-      _unique: true (uuid field)  → unique test
-      minimum/maximum             → dbt_utils.expression_is_true range test
-      format: date-time           → dbt_utils.expression_is_true cast test
+    Tests applied per column:
+      required=True          → not_null test
+      format=uuid            → not_null test (if not already added)
+      enum values present    → accepted_values test
+      'confidence' in name   → dbt_utils.accepted_range(min_value=0.0, max_value=1.0)
+
+    The model name is contract_id with hyphens replaced by underscores.
     """
-    contract_id = contract.get("id", "unknown")
-    schema_section: dict = contract.get("schema", {})
+    contract_id = contract["id"]
+    model_name = contract_id.replace("-", "_")
+    schema_section = contract.get("schema", {})
 
     columns: list[dict] = []
     for col_name, clause in schema_section.items():
-        col_entry: dict[str, Any] = {"name": col_name, "tests": []}
+        tests: list = []
 
         if clause.get("required"):
-            col_entry["tests"].append("not_null")
+            tests.append("not_null")
 
-        if "enum" in clause:
-            col_entry["tests"].append({"accepted_values": {"values": clause["enum"]}})
+        if clause.get("format") == "uuid" and "not_null" not in tests:
+            tests.append("not_null")
 
-        # unique: only truly-unique identifier columns (not aggregate_id etc.)
-        if clause.get("format") == "uuid" and clause.get("_unique"):
-            col_entry["tests"].append("unique")
+        if clause.get("enum"):
+            tests.append({"accepted_values": {"values": clause["enum"]}})
 
-        # range: translate minimum/maximum to expression_is_true (dbt_utils)
-        has_min = "minimum" in clause
-        has_max = "maximum" in clause
-        if has_min or has_max:
-            parts = []
-            if has_min:
-                parts.append(f"{col_name} >= {clause['minimum']}")
-            if has_max:
-                parts.append(f"{col_name} <= {clause['maximum']}")
-            col_entry["tests"].append({
-                "dbt_utils.expression_is_true": {
-                    "expression": " and ".join(parts),
-                    "severity": "error",
+        if "confidence" in col_name and clause.get("type") == "number":
+            tests.append(
+                {
+                    "dbt_utils.accepted_range": {
+                        "min_value": 0.0,
+                        "max_value": 1.0,
+                    }
                 }
-            })
+            )
 
-        # date-time: verify the column is castable to timestamp
-        if clause.get("format") == "date-time":
-            col_entry["tests"].append({
-                "dbt_utils.expression_is_true": {
-                    "expression": f"try_cast({col_name} as timestamp) is not null",
-                    "severity": "warn",
-                }
-            })
-
-        columns.append(col_entry)
+        if tests:
+            columns.append({"name": col_name, "tests": tests})
 
     return {
         "version": 2,
         "models": [
             {
-                "name": contract_id,
+                "name": model_name,
+                "description": contract.get("info", {}).get("description", ""),
                 "columns": columns,
             }
         ],
     }
 
 
-# ---------------------------------------------------------------------------
-# Snapshot writing
-# ---------------------------------------------------------------------------
-
-
-def write_snapshot(contract: dict, contract_id: str, output_dir: str = "schema_snapshots") -> str:
+def write_contract(contract: dict, output_dir: Path, contract_id: str) -> None:
     """
-    Write a timestamped copy of the contract to
-    schema_snapshots/{contract_id}/{YYYYMMDD_HHMMSS}.yaml.
+    Stage 4: Write the contract to three destinations.
 
-    Returns the snapshot file path.
+    1. Primary contract YAML  → {output_dir}/{filename}.yaml
+    2. Timestamped snapshot   → schema_snapshots/{contract_id}/{YYYYMMDD_HHMMSS}.yaml
+       Directory is created if it doesn't exist.  Timestamp is UTC.
+    3. dbt schema.yml         → {output_dir}/{filename}_dbt.yml
     """
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    snapshot_dir = Path(output_dir) / contract_id
+    filename = contract_id
+    yaml_opts: dict = dict(default_flow_style=False, sort_keys=False, allow_unicode=True)
+
+    # 1. Primary contract
+    output_dir.mkdir(parents=True, exist_ok=True)
+    primary_path = output_dir / f"{filename}.yaml"
+    with primary_path.open("w", encoding="utf-8") as fh:
+        yaml.dump(contract, fh, **yaml_opts)
+    print(f"\nContract written  → {primary_path}")
+
+    # 2. Timestamped snapshot (CLAUDE.md rule: every generator run writes one)
+    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    snapshot_dir = Path("schema_snapshots") / contract_id
     snapshot_dir.mkdir(parents=True, exist_ok=True)
-    snapshot_path = snapshot_dir / f"{ts}.yaml"
+    snapshot_path = snapshot_dir / f"{timestamp}.yaml"
     with snapshot_path.open("w", encoding="utf-8") as fh:
-        yaml.dump(contract, fh, allow_unicode=True, sort_keys=False)
-    return str(snapshot_path)
+        yaml.dump(contract, fh, **yaml_opts)
+    print(f"Snapshot written  → {snapshot_path}")
+
+    # 3. dbt schema
+    dbt_schema = build_dbt_schema(contract)
+    dbt_path = output_dir / f"{filename}_dbt.yml"
+    with dbt_path.open("w", encoding="utf-8") as fh:
+        yaml.dump(dbt_schema, fh, **yaml_opts)
+    print(f"dbt schema written → {dbt_path}")
 
 
-# ---------------------------------------------------------------------------
-# Contract assembly helpers
-# ---------------------------------------------------------------------------
-
-
-def _build_contract(
-    contract_id: str,
-    source_path: str,
-    schema_section: dict,
-    quality_checks: list[str],
-) -> dict:
-    """Assemble a full Bitol v3.0.0 contract dict."""
-    return {
-        "kind": "DataContract",
-        "apiVersion": "v3.0.0",
-        "id": contract_id,
-        "info": {
-            "title": contract_id.replace("-", " ").title(),
-            "version": "1.0.0",
-            "owner": "data-team",
-            "description": f"Auto-generated contract for {source_path}",
-        },
-        "servers": {
-            "local": {
-                "type": "local",
-                "path": source_path,
-                "format": "jsonl",
-            }
-        },
-        "schema": schema_section,
-        "quality": {
-            "type": "SodaChecks",
-            "specification": {
-                f"checks for {contract_id}": quality_checks,
-            },
-        },
-        "lineage": {
-            "upstream": [],
-            "downstream": [],
-        },
-    }
-
-
-def _build_quality_checks(schema_section: dict) -> list[str]:
-    """Generate basic SodaChecks quality entries from the schema."""
-    checks: list[str] = []
-    for col, clause in schema_section.items():
-        if clause.get("required"):
-            checks.append(f"missing_count({col}) = 0")
-        # duplicate_count only for _id fields that are truly unique identifiers
-        # (aggregate_id, correlation_id etc. are shared across records and must not get this)
-        if clause.get("format") == "uuid" and clause.get("_unique"):
-            checks.append(f"duplicate_count({col}) = 0")
-    return checks
-
-
-# ---------------------------------------------------------------------------
-# CLI entrypoint
-# ---------------------------------------------------------------------------
+# ═════════════════════════════════════════════════════════════════════════════
+# CLI entry point
+# ═════════════════════════════════════════════════════════════════════════════
 
 
 def main(argv: list[str] | None = None) -> int:
-    """
-    CLI entrypoint for ContractGenerator.
-
-    Usage:
-        python contracts/generator.py \\
-            --source <jsonl_path> \\
-            --contract-id <id> \\
-            --lineage <lineage_jsonl_path> \\
-            --output generated_contracts/
-    """
     parser = argparse.ArgumentParser(
         description="Generate a Bitol data contract from a JSONL source file."
     )
-    parser.add_argument("--source", required=True, help="Path to the source JSONL file.")
-    parser.add_argument("--contract-id", required=True, dest="contract_id", help="Unique contract identifier.")
-    parser.add_argument("--lineage", default=None, help="Path to the lineage snapshots JSONL file.")
-    parser.add_argument("--output", default="generated_contracts/", help="Output directory for generated files.")
+    parser.add_argument(
+        "--source", required=True,
+        help="Path to input JSONL file",
+    )
+    parser.add_argument(
+        "--contract-id", required=True, dest="contract_id",
+        help="Contract identifier string",
+    )
+    parser.add_argument(
+        "--lineage", default=None,
+        help="Path to lineage_snapshots.jsonl (stage 3: lineage enrichment)",
+    )
+    parser.add_argument(
+        "--registry", default=None,
+        help="Path to subscriptions.yaml (stage 3: registry subscribers)",
+    )
+    parser.add_argument(
+        "--output", required=True,
+        help="Output directory for generated contract YAML files",
+    )
     args = parser.parse_args(argv)
 
-    # --- load source ---
-    try:
-        records = load_jsonl(args.source)
-    except FileNotFoundError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
-
+    # ── Stage 1: load → detect array key → flatten → profile ────────────────
+    print(f"Loading {args.source} …")
+    records = load_jsonl(args.source)
     if not records:
-        print(f"ERROR: Source file is empty: {args.source}", file=sys.stderr)
+        print(f"ERROR: source file is empty: {args.source}", file=sys.stderr)
         return 1
+    print(f"  {len(records)} records loaded")
 
-    # --- profile ---
-    df = flatten_for_profile(records)
-    schema_section: dict[str, Any] = {}
-    for col in df.columns:
-        profile = profile_column(df[col], col)
-        clause = column_to_clause(profile)
-        # Stash sample_values in clause for LLM annotation (removed before writing)
-        clause["_sample_values"] = profile.get("sample_values", [])
-        schema_section[col] = clause
+    array_key = _detect_array_key(records)
+    if array_key:
+        print(
+            f"  Detected array key: '{array_key}' — "
+            f"flattening with prefix '{array_key}_'"
+        )
 
-    # --- identify ambiguous columns for LLM annotation ---
-    ambiguous = [
-        col
-        for col, clause in schema_section.items()
-        if clause.get("type") == "string"
-        and not clause.get("enum")
-        and not clause.get("format")
-    ]
+    flat = flatten_records(records, array_key=array_key)
+    if array_key:
+        print(f"  Flattened: {len(records)} parent records → {len(flat)} rows")
 
-    # --- clean internal keys before contract assembly ---
-    for clause in schema_section.values():
-        clause.pop("_sample_values", None)
+    df = pd.DataFrame(flat)
+    print(f"  {len(df.columns)} columns after flattening")
 
-    # --- assemble contract (quality checks and dbt must read _unique before it is stripped) ---
-    quality_checks = _build_quality_checks(schema_section)
-    # Generate dbt schema NOW while _unique is still present in schema_section
-    dbt_schema = generate_dbt_schema({"id": args.contract_id, "schema": schema_section})
-    # Strip internal markers — contract YAML must not contain _unique
-    for clause in schema_section.values():
-        clause.pop("_unique", None)
-    contract = _build_contract(args.contract_id, args.source, schema_section, quality_checks)
+    profiles = [profile_column(df[col], col) for col in df.columns]
 
-    # --- inject lineage ---
-    if args.lineage:
-        contract = inject_lineage(contract, args.lineage)
+    # ── Write statistical baseline (first clean run only) ────────────────────
+    print("\nWriting generator baseline …")
+    _write_generator_baseline(profiles)
 
-    # --- LLM annotation (best-effort) ---
-    contract = annotate_with_llm(contract, ambiguous)
+    # ── Stage 2: build contract ──────────────────────────────────────────────
+    contract = build_contract(
+        profiles,
+        contract_id=args.contract_id,
+        source_path=args.source,
+        n_records=len(flat),
+        array_key=array_key,
+    )
 
-    # --- write outputs ---
-    output_dir = Path(args.output)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    clause_count = len(contract["schema"])
+    if clause_count < 8:
+        print(
+            f"WARNING: only {clause_count} schema clauses — "
+            "CLAUDE.md requires minimum 8",
+            file=sys.stderr,
+        )
+    else:
+        print(f"  {clause_count} schema clauses generated (≥ 8 ✓)")
 
-    contract_path = output_dir / f"{args.contract_id}.yaml"
-    with contract_path.open("w", encoding="utf-8") as fh:
-        yaml.dump(contract, fh, allow_unicode=True, sort_keys=False)
-    print(f"Contract written to: {contract_path}")
+    # ── LLM annotation for ambiguous columns ─────────────────────────────────
+    ambiguous = [p for p in profiles if _is_ambiguous_column(p)]
+    if ambiguous:
+        print(f"\nLLM annotation — {len(ambiguous)} ambiguous column(s) …")
+        for prof in ambiguous:
+            annotation = llm_annotate_column(prof)
+            if annotation:
+                contract["schema"][prof["name"]]["description"] = annotation
+                print(f"  {prof['name']}: {annotation[:80]}")
+    else:
+        print("\nLLM annotation — no ambiguous columns detected.")
 
-    dbt_path = output_dir / f"{args.contract_id}_dbt.yml"
-    with dbt_path.open("w", encoding="utf-8") as fh:
-        yaml.dump(dbt_schema, fh, allow_unicode=True, sort_keys=False)
-    print(f"dbt schema written to: {dbt_path}")
+    # ── Stage 3: inject lineage context ──────────────────────────────────────
+    print("\nStage 3 — Lineage context injection …")
+    contract = inject_lineage_context(
+        contract,
+        lineage_path=args.lineage,
+        registry_path=args.registry,
+        contract_id=args.contract_id,
+    )
 
-    # --- write snapshot ---
-    snapshot_path = write_snapshot(contract, args.contract_id)
-    print(f"Schema snapshot written to: {snapshot_path}")
+    # ── Stage 4: write contract, snapshot, and dbt schema ────────────────────
+    print("\nStage 4 — Writing outputs …")
+    write_contract(contract, output_dir=Path(args.output), contract_id=args.contract_id)
 
     return 0
 

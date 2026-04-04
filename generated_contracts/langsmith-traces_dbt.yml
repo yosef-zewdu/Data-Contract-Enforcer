@@ -1,0 +1,55 @@
+version: 2
+models:
+- name: langsmith_traces
+  description: Auto-generated contract for langsmith-traces. One record per row.
+  columns:
+  - name: id
+    tests:
+    - not_null
+  - name: name
+    tests:
+    - not_null
+  - name: run_type
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - tool
+        - chain
+        - llm
+  - name: inputs
+    tests:
+    - not_null
+  - name: outputs
+    tests:
+    - not_null
+  - name: start_time
+    tests:
+    - not_null
+  - name: end_time
+    tests:
+    - not_null
+  - name: total_tokens
+    tests:
+    - not_null
+  - name: prompt_tokens
+    tests:
+    - not_null
+  - name: completion_tokens
+    tests:
+    - not_null
+  - name: total_cost
+    tests:
+    - not_null
+  - name: tags
+    tests:
+    - not_null
+  - name: parent_run_id
+    tests:
+    - not_null
+  - name: session_id
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - 292c9553-099b-4ede-87c7-f27458a1c01e

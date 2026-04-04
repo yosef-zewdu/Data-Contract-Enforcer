@@ -1,11 +1,11 @@
 version: 2
 models:
-- name: week5-extractions
+- name: week5_event_records
+  description: Auto-generated contract for week5-event-records. One record per row.
   columns:
   - name: event_id
     tests:
     - not_null
-    - unique
   - name: event_type
     tests:
     - not_null
@@ -18,8 +18,8 @@ models:
     - accepted_values:
         values:
         - Agent
-        - Document
         - DocumentPackage
+        - Document
   - name: sequence_number
     tests:
     - not_null
@@ -39,12 +39,6 @@ models:
   - name: occurred_at
     tests:
     - not_null
-    - dbt_utils.expression_is_true:
-        expression: try_cast(occurred_at as timestamp) is not null
-        severity: warn
   - name: recorded_at
     tests:
     - not_null
-    - dbt_utils.expression_is_true:
-        expression: try_cast(recorded_at as timestamp) is not null
-        severity: warn

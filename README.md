@@ -1,82 +1,219 @@
-# Data Contract Enforcer
+# Data Contract Enforcer — Week 7
 
-Enforces data contracts across five weeks of pipeline outputs. Profiles JSONL data to generate [Bitol Open Data Contract Standard](https://bitol.io) v3.0.0 contracts, then validates live data snapshots against those contracts with structured per-check results.
+Schema integrity and lineage attribution system for a five-week AI pipeline. Profiles JSONL outputs to generate [Bitol Open Data Contract Standard](https://bitol.io) v3.0.0 contracts, validates live snapshots against those contracts, traces violations to their source commit, detects schema evolution, applies AI-specific checks, and produces a plain-language enforcer report.
 
-## Project Structure
+---
+
+## Repository Layout
 
 ```
 contracts/
-  generator.py       # ContractGenerator — profiles JSONL, emits Bitol YAML + dbt schema.yml
-  runner.py          # ValidationRunner  — executes all contract checks against a data snapshot
+  generator.py         # ContractGenerator  — profiles JSONL, emits Bitol YAML + dbt schema.yml
+  runner.py            # ValidationRunner   — executes all contract checks against a data snapshot
+  attributor.py        # ViolationAttributor — registry-first blast radius + git blame chain
+  schema_analyzer.py   # SchemaEvolutionAnalyzer — diffs two snapshots, classifies breaking changes
+  ai_extensions.py     # AI Contract Extensions — embedding drift, prompt schema, output violation rate
+  report_generator.py  # EnforcerReport — aggregates all outputs into report_data.json
 
-generated_contracts/
-  week3-extractions.yaml       # Bitol contract for extraction records
-  week3-extractions_dbt.yml    # dbt schema.yml counterpart
-  week5-extractions.yaml       # Bitol contract for event stream records
-  week5-extractions_dbt.yml
+scripts/
+  create_violation.py  # Injects canonical confidence scale violation (0.0–1.0 → 0–100) for testing
 
-outputs/
-  week3/extractions.jsonl      # Migrated extraction records (from extraction_ledger.jsonl)
-  week5/events.jsonl           # Migrated event stream records
-  migrate/migrate.py           # Migration scripts for week3 and week5 raw data
+contract_registry/
+  subscriptions.yaml   # Subscriber registry — blast radius source of truth
 
-schema_snapshots/
-  week3-extractions/           # Timestamped contract snapshots + baselines.json
-  week5-extractions/
+generated_contracts/   # OUTPUT: Bitol YAML + dbt schema.yml per contract
+  week1-intent-records.yaml
+  week2-verdict-records.yaml
+  week3-document-refinery-extractions.yaml
+  week4-lineage-snapshots.yaml
+  week5-event-records.yaml
+  langsmith-traces.yaml
+  *_dbt.yml            # dbt counterparts for each contract
 
-validation_reports/            # JSON validation reports produced by runner.py
-tests/
-  test_generator.py            # Unit + property tests (80 tests, Hypothesis)
+outputs/               # INPUT: prior-week pipeline outputs
+  week1/intent_records.jsonl
+  week2/verdicts.jsonl
+  week3/extractions.jsonl
+  week3/extractions_violated.jsonl   # created by scripts/create_violation.py
+  week4/lineage_snapshots.jsonl
+  week5/events.jsonl
+  traces/runs.jsonl
+
+schema_snapshots/      # OUTPUT: timestamped snapshots per contract + statistical baselines
+  {contract-id}/
+    YYYYMMDD_HHMMSS.yaml
+  baselines.json
+  embedding_baselines.npz
+
+validation_reports/    # OUTPUT: JSON validation reports from runner.py
+  clean_run.json
+  violated_with_drift.json
+  schema_evolution_week3.json
+  ai_extensions.json
+
+violation_log/
+  violations.jsonl     # OUTPUT: attributed violation records from attributor.py
+
+enforcer_report/
+  report_data.json     # OUTPUT: machine-generated summary report
 ```
 
-## Quickstart
+---
 
-### 1. Install dependencies
+## Reproducing the Full Pipeline (fresh clone)
+
+### 0. Install dependencies
 
 ```bash
 uv sync
 ```
 
-### 2. Generate a contract
+Optional: copy `.env.example` to `.env` and add `OPENROUTER_API_KEY` or `OPENAI_API_KEY` for LLM annotation and real embedding drift. All steps work without it via `--mock-embeddings`.
 
-Profiles a JSONL file and writes a Bitol YAML contract and a dbt `schema.yml`:
+---
+
+### Phase 1 — Generate contracts
+
+Run once per data source. Each run writes a timestamped snapshot to `schema_snapshots/{contract-id}/`.
 
 ```bash
-uv run python -m contracts.generator \
+python contracts/generator.py \
   --source outputs/week3/extractions.jsonl \
-  --contract-id week3-extractions \
+  --contract-id week3-document-refinery-extractions \
+  --lineage outputs/week4/lineage_snapshots.jsonl \
+  --registry contract_registry/subscriptions.yaml \
   --output generated_contracts/
 ```
 
-Options:
-- `--source`      — path to the JSONL data file
-- `--contract-id` — identifier used in the contract and output filenames
-- `--output`      — directory to write `{contract-id}.yaml` and `{contract-id}_dbt.yml`
-- `--lineage`     — (optional) path to a lineage snapshots JSONL for downstream injection
-
-### 3. Validate data against a contract
-
-Runs all checks and writes a JSON report:
+Repeat for other contracts:
 
 ```bash
-uv run python -m contracts.runner \
-  --contract generated_contracts/week3-extractions.yaml \
+python contracts/generator.py --source outputs/week1/intent_records.jsonl \
+  --contract-id week1-intent-records --output generated_contracts/
+
+python contracts/generator.py --source outputs/week2/verdicts.jsonl \
+  --contract-id week2-verdict-records --output generated_contracts/
+
+python contracts/generator.py --source outputs/week4/lineage_snapshots.jsonl \
+  --contract-id week4-lineage-snapshots --output generated_contracts/
+
+python contracts/generator.py --source outputs/week5/events.jsonl \
+  --contract-id week5-event-records --output generated_contracts/
+
+python contracts/generator.py --source outputs/traces/runs.jsonl \
+  --contract-id langsmith-traces --output generated_contracts/
+```
+
+---
+
+### Phase 2A — Establish statistical baselines (clean run)
+
+Baselines must be written from clean data before running on violated data.
+
+```bash
+python contracts/runner.py \
+  --contract generated_contracts/week3-document-refinery-extractions.yaml \
   --data outputs/week3/extractions.jsonl \
-  --output validation_reports/
+  --mode AUDIT \
+  --output validation_reports/clean_run.json
 ```
 
-Options:
-- `--contract` — path to the Bitol YAML contract
-- `--data`     — path to the JSONL data file to validate
-- `--output`   — directory to write `{contract-id}_{timestamp}.json`; omit to print to stdout
+---
 
-On the first clean run (no FAILs or ERRORs) baselines are written to `schema_snapshots/{contract-id}/baselines.json` and used for statistical drift detection on subsequent runs.
+### Phase 2B — Inject a violation
 
-### 4. Run tests
+Multiplies every `extracted_facts[*].confidence` by 100 (0.0–1.0 → 0–100 scale change):
 
 ```bash
-uv run pytest tests/ -q
+python scripts/create_violation.py
 ```
+
+Output: `outputs/week3/extractions_violated.jsonl`
+
+---
+
+### Phase 2C — Validate violated data
+
+Both the range check and the statistical drift check must fire:
+
+```bash
+python contracts/runner.py \
+  --contract generated_contracts/week3-document-refinery-extractions.yaml \
+  --data outputs/week3/extractions_violated.jsonl \
+  --mode AUDIT \
+  --output validation_reports/violated_with_drift.json
+```
+
+Expected result: `range` FAIL + `statistical_drift` FAIL, `extraction_model` PASS (0 false alarms).
+
+---
+
+### Phase 3 — Attribute violations
+
+Traces each violation to a git commit via blame chain; writes blast radius from the registry:
+
+```bash
+python contracts/attributor.py \
+  --violation validation_reports/violated_with_drift.json \
+  --lineage outputs/week4/lineage_snapshots.jsonl \
+  --registry contract_registry/subscriptions.yaml \
+  --output violation_log/violations.jsonl
+```
+
+---
+
+### Phase 4 — Detect schema evolution
+
+Diffs the two most recent snapshots for a contract and classifies breaking vs compatible changes:
+
+```bash
+python contracts/schema_analyzer.py \
+  --contract-id week3-document-refinery-extractions \
+  --since "7 days ago" \
+  --output validation_reports/schema_evolution_week3.json
+```
+
+Exits with code 1 if breaking changes are detected.
+
+---
+
+### Phase 5 — AI contract extensions
+
+Three checks: embedding drift, prompt input schema validation, LLM output violation rate.
+
+```bash
+# With real embeddings (requires API key in .env):
+python contracts/ai_extensions.py \
+  --extractions outputs/week3/extractions.jsonl \
+  --verdicts outputs/week2/verdicts.jsonl \
+  --output validation_reports/ai_extensions.json
+
+# Without API key:
+python contracts/ai_extensions.py \
+  --extractions outputs/week3/extractions.jsonl \
+  --verdicts outputs/week2/verdicts.jsonl \
+  --output validation_reports/ai_extensions.json \
+  --mock-embeddings
+```
+
+Non-conforming prompt records are quarantined to `outputs/quarantine/quarantine.jsonl`.
+A WARN entry is appended to `violation_log/violations.jsonl` when the output violation rate exceeds 2%.
+
+---
+
+### Phase 6 — Generate enforcer report
+
+Aggregates all validation outputs into a single scored report:
+
+```bash
+python contracts/report_generator.py \
+  --reports-dir validation_reports/ \
+  --violations violation_log/violations.jsonl \
+  --registry contract_registry/subscriptions.yaml \
+  --output enforcer_report/report_data.json
+```
+
+---
 
 ## Contract Generation Logic
 
@@ -87,80 +224,70 @@ uv run pytest tests/ -q
 | `null_fraction == 0` | `required: true` |
 | `dtype float64` | `type: number` |
 | `dtype int64` | `type: integer` |
-| `dtype bool` | `type: boolean` |
 | column name contains `confidence` | `minimum: 0.0, maximum: 1.0` |
-| `_id` suffix **and** sample values match UUID regex | `format: uuid, pattern: ^[0-9a-f-]{36}$` |
+| `_id` suffix + UUID sample values | `format: uuid` |
 | `_at` suffix | `format: date-time` |
 | string column, ≤10 distinct values | `enum: [observed values]` |
-| list-valued cells | `type: array` |
-| dict-valued cells (variable schema) | `type: object` |
+| uniform shallow dicts | inlined as `{field}_{subkey}` columns |
 
-Uniform shallow dicts (all records share identical keys, all values scalar) are inlined as `{field}_{subkey}` columns. Variable-schema dicts (e.g. `payload` in event records) are kept as `object` columns.
+LLM annotation (ambiguous columns get a one-sentence business description) requires an API key; silently skipped if unavailable.
 
-Ambiguous string columns are sent to an LLM for a one-sentence business description stored under `llm_annotations`. Requires `OPENROUTER_API_KEY` (or `OPENAI_API_KEY`) in `.env`; silently skipped if unavailable.
+---
 
 ## Validation Checks
-
-`runner.py` executes the following checks per contract clause:
 
 | Check | Trigger | Severity on failure |
 |---|---|---|
 | `required` | `required: true` | CRITICAL |
-| `type` | all non-array/object columns | CRITICAL |
+| `type` | all scalar columns | CRITICAL |
 | `uuid_format` | `format: uuid` | CRITICAL |
 | `datetime_format` | `format: date-time` | CRITICAL |
-| `range` | `minimum` or `maximum` present | CRITICAL |
+| `range` | `minimum` / `maximum` present | CRITICAL |
 | `enum` | `enum` list present | HIGH |
+| `pattern` | `pattern` present | HIGH |
 | `statistical_drift` | numeric columns with baseline | HIGH (z>3) / WARNING (z>2) |
-| `cross_field_invariants` | dataset-specific rules (see below) | CRITICAL |
+| `cross_field_invariants` | dataset-specific rules | CRITICAL |
 
-### Cross-field invariants
+Cross-field invariants checked automatically:
+- **Extractions** — `entity_refs` in each fact resolve to `entities[]` of the same record
+- **Events** — `recorded_at >= occurred_at`; `sequence_number` monotonically increasing per `aggregate_id`
+- **Lineage** — every edge `source`/`target` references a node in `nodes[]`
+- **Traces** — `total_tokens = prompt_tokens + completion_tokens`; `end_time > start_time`
 
-Detected automatically from available fields:
+---
 
-- **Event records** — `recorded_at >= occurred_at`; `sequence_number` strictly increasing per `aggregate_id`
-- **Lineage snapshots** — all edge `source`/`target` node IDs exist in `nodes[]`
-- **Extraction records** — all `entity_refs` in `extracted_facts` resolve to `entities[]` of the same record
-- **Trace records** — `total_tokens = prompt_tokens + completion_tokens`; `end_time > start_time`
+## Schema Evolution Classification
 
-### Report format
+| Change | Compatible? | Severity |
+|---|---|---|
+| Add optional field | Yes | COMPATIBLE |
+| Add required field | No | BREAKING |
+| Remove field | No | BREAKING |
+| Rename field | No | BREAKING |
+| Narrow type (float→int) | No | BREAKING |
+| Widen type (int→bigint) | Yes | COMPATIBLE |
+| Remove enum value | No | BREAKING |
+| Add enum value | Yes | COMPATIBLE |
+| Unit range → non-unit range (0.0–1.0 → 0–100) | No | **CRITICAL** |
 
-```json
-{
-  "report_id": "<uuid>",
-  "contract_id": "week3-extractions",
-  "snapshot_id": "<sha256 of input JSONL>",
-  "run_timestamp": "2026-04-02T...",
-  "total_checks": 38,
-  "passed": 38,
-  "failed": 0,
-  "warned": 0,
-  "errored": 0,
-  "results": [
-    {
-      "check_id": "week3-extractions.fact_confidence.range",
-      "column_name": "fact_confidence",
-      "check_type": "range",
-      "status": "PASS",
-      "severity": "CRITICAL",
-      "actual_value": "min=0.0, max=1.0, mean=0.72",
-      "expected": "min>=0.0, max<=1.0",
-      "records_failing": 0,
-      "sample_failing": [],
-      "message": "..."
-    }
-  ]
-}
+---
+
+## Health Score Formula
+
+A single 0–100 score for the monitored data system, with a one-sentence narrative.
+
 ```
+score = (checks_passed / total_checks) × 100 − (20 × CRITICAL_violations)
+score = clamp(score, 0, 100)
+```
+
+---
 
 ## Environment Variables
 
 | Variable | Purpose |
 |---|---|
-| `LLM_PROVIDER` | `openrouter` or `openai` (default: `openai`) |
-| `OPENROUTER_API_KEY` | API key for OpenRouter |
-| `OPENROUTER_MODEL` | Model to use via OpenRouter (default: `openai/gpt-4o-mini`) |
+| `OPENROUTER_API_KEY` | API key for OpenRouter (embeddings + LLM annotation) |
 | `OPENAI_API_KEY` | API key for OpenAI direct |
-| `OPENAI_MODEL` | Model for OpenAI direct (default: `gpt-4o-mini`) |
-
-Copy `.env.example` to `.env` and fill in the relevant key. LLM annotation is best-effort — all other generator functionality works without it.
+| `OPENROUTER_MODEL` | Model via OpenRouter (default: `openai/gpt-4o-mini`) |
+| `OPENAI_MODEL` | Model via OpenAI direct (default: `gpt-4o-mini`) |
