@@ -476,7 +476,7 @@ def write_violation(
         lineage_enrichment.get("direct", [])
         + lineage_enrichment.get("transitive", [])
     )
-    contamination_depth = lineage_enrichment.get("max_depth", len(registry_blast))
+    contamination_depth = (1 if registry_blast else 0) + lineage_enrichment.get("max_depth", 0)
 
     entry: dict[str, Any] = {
         "violation_id": str(uuid.uuid4()),
