@@ -96,6 +96,102 @@ def registry_blast_radius(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Step 1b — Upstream traversal (reverse-edge BFS to identify producer nodes)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def upstream_traverse(
+    contract_id: str,
+    snapshot:    dict,
+    max_depth:   int = 3,
+) -> dict:
+    """
+    Reverse-edge BFS from the output artifact node for contract_id back to
+    the nodes that produced it.
+
+    Algorithm:
+      1. Build a reverse adjacency map: for every PRODUCES or WRITES edge
+         (source → target), record target → source so we can walk backwards.
+      2. Identify the seed node — the lineage node that represents the data
+         output being validated.  Preference order:
+           a. FILE nodes whose path/node_id contains contract keywords AND
+              looks like an output artifact (outputs/, .jsonl, the week stem).
+           b. Any node containing contract keywords.
+           c. None — caller falls back to _find_producer_node heuristic.
+      3. BFS upstream (following reverse edges) up to max_depth hops.
+      4. Return producer_nodes (all reachable upstream nodes, seed excluded),
+         traversal_hops (max depth reached), and seed_node.
+
+    This is the authoritative source for producer file identification.
+    _find_producer_node is kept only as a fallback when the graph has no
+    PRODUCES/WRITES edges leading to the seed.
+    """
+    _UPSTREAM_RELS = {"PRODUCES", "WRITES"}
+
+    nodes = snapshot.get("nodes", [])
+    edges = snapshot.get("edges", [])
+
+    # Build reverse adjacency: target_node_id → [source_node_id, ...]
+    reverse_adj: dict[str, list[str]] = {}
+    for edge in edges:
+        if edge.get("relationship") in _UPSTREAM_RELS:
+            tgt = edge.get("target", "")
+            src = edge.get("source", "")
+            if tgt and src:
+                reverse_adj.setdefault(tgt, []).append(src)
+
+    # Keywords derived from contract_id (skip short segments like "week" alone)
+    keywords = [s for s in contract_id.lower().split("-") if len(s) > 3]
+
+    # Find seed node — the output artifact this contract describes
+    seed_node: str | None = None
+
+    # First pass: output-looking nodes (outputs/, .jsonl) matching keywords
+    for n in nodes:
+        nid  = n.get("node_id", "").lower()
+        path = n.get("metadata", {}).get("path", "").lower()
+        combined = nid + " " + path
+        if any(kw in combined for kw in keywords):
+            if ("output" in combined or ".jsonl" in combined
+                    or "extract" in combined or "event" in combined):
+                seed_node = n["node_id"]
+                break
+
+    # Second pass: any node matching keywords
+    if not seed_node:
+        for n in nodes:
+            nid = n.get("node_id", "").lower()
+            if any(kw in nid for kw in keywords):
+                seed_node = n["node_id"]
+                break
+
+    if not seed_node:
+        return {"producer_nodes": [], "traversal_hops": 0, "seed_node": None}
+
+    # BFS upstream via reversed PRODUCES/WRITES edges
+    visited: dict[str, int] = {seed_node: 0}
+    queue: deque[str] = deque([seed_node])
+
+    while queue:
+        current       = queue.popleft()
+        current_depth = visited[current]
+        if current_depth >= max_depth:
+            continue
+        for upstream_node in reverse_adj.get(current, []):
+            if upstream_node not in visited:
+                visited[upstream_node] = current_depth + 1
+                queue.append(upstream_node)
+
+    producer_nodes = [nid for nid, d in visited.items() if d > 0]
+    max_hops       = max(visited.values()) if len(visited) > 1 else 0
+
+    return {
+        "producer_nodes": producer_nodes,
+        "traversal_hops": max_hops,
+        "seed_node":      seed_node,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Step 2 — Lineage transitive depth  (ENRICHMENT ONLY)
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -564,7 +660,24 @@ def main(argv: list[str] | None = None) -> int:
         )
         repo_root = str(Path.cwd())  # last-resort fallback only
 
-    producer_node_id = _find_producer_node(contract_id, snapshot)
+    # ── Upstream traversal: reverse-edge BFS to identify producer nodes ─────────
+    upstream = upstream_traverse(contract_id, snapshot)
+    print(
+        f"Upstream traversal: seed='{upstream['seed_node']}', "
+        f"{len(upstream['producer_nodes'])} producer node(s), "
+        f"max_hops={upstream['traversal_hops']}"
+    )
+
+    # Files extracted directly from graph (file:: nodes reachable upstream)
+    upstream_files: list[str] = [
+        n[len("file::"):]
+        for n in upstream["producer_nodes"]
+        if n.startswith("file::")
+    ]
+
+    # seed_node drives the downstream enrichment in compute_transitive_depth;
+    # fall back to keyword heuristic only when upstream traversal found nothing.
+    producer_node_id = upstream["seed_node"] or _find_producer_node(contract_id, snapshot)
 
     # ── Pre-compute records_failing overrides for drift checks ────────────────
     # A statistical_drift check is column-level: it reports records_failing=0
@@ -630,8 +743,13 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         # Step 3 — Git blame in the PRODUCER repo
-        producer_files = _find_producer_files(check_result, repo_root)
-        print(f"  Producer files to blame: {producer_files}")
+        # Primary: file paths derived from upstream graph traversal (file:: nodes).
+        # Fallback: keyword heuristic search when the graph yielded no file nodes.
+        producer_files = upstream_files or _find_producer_files(check_result, repo_root)
+        print(
+            f"  Producer files (source={'graph' if upstream_files else 'heuristic'}): "
+            f"{producer_files}"
+        )
 
         all_commits: list[dict] = []
         for file_path in producer_files:
