@@ -398,9 +398,17 @@ def column_to_clause(profile: dict) -> dict:
     if col_name.endswith("_at"):
         clause["format"] = "date-time"
 
-    # Rule 4a — extraction_model: always use pattern, never enum
+    # Rule 4a — named columns with known format patterns
     if "extraction_model" in col_name:
         clause["pattern"] = "^(claude|gpt|qwen|docling|week3)-"
+        clause.pop("enum", None)
+    elif col_name == "git_commit":
+        # 40-char lowercase hex SHA — anything else breaks git log attribution
+        clause["pattern"] = "^[0-9a-f]{40}$"
+        clause.pop("enum", None)
+    elif col_name == "event_type":
+        # PascalCase required — format change breaks event-type grouping in the enforcer report
+        clause["pattern"] = "^[A-Z][a-zA-Z]+$"
         clause.pop("enum", None)
 
     # Rule 4b — low-cardinality string → enum (skipped for extraction_model)
@@ -414,6 +422,11 @@ def column_to_clause(profile: dict) -> dict:
     # Rule 5 — non-nullable → required
     if profile["null_fraction"] == 0.0:
         clause["required"] = True
+
+    # Rule 5b — total_cost: must be non-negative (null silently defaults to 0.0,
+    # masking runaway spend; minimum: 0.0 makes the range check enforce non-null intent)
+    if col_name == "total_cost" and bitol_type == "number":
+        clause["minimum"] = 0.0
 
     # Rule 6 — suspicious distribution: mean near boundary for numeric columns
     if bitol_type == "number":
