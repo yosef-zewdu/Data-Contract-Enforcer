@@ -119,7 +119,7 @@ def check_embedding_drift(texts: list,
         np.dot(centroid, baseline_centroid)
         / (np.linalg.norm(centroid) * np.linalg.norm(baseline_centroid) + 1e-9)
     )
-    drift_score = float(1.0 - cosine_similarity)
+    drift_score = abs(float(1.0 - cosine_similarity))
 
     return {
         "status": "FAIL" if drift_score > threshold else "PASS",
