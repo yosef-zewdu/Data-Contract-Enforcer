@@ -38,9 +38,13 @@ BASELINES_PATH = Path("schema_snapshots/baselines.json")
 # Extension 1 — Embedding Drift Detection
 # ---------------------------------------------------------------------------
 
-EMBEDDING_BASELINE_PATH = Path("schema_snapshots/embedding_baselines.npz")
-EMBEDDING_BASELINE_PATH_MOCK = Path("schema_snapshots/embedding_baselines_mock.npz")
 EMBEDDING_DRIFT_THRESHOLD = 0.15
+
+
+def _embedding_baseline_path(contract_id: str, mock: bool = False) -> Path:
+    """schema_snapshots/{contract_id}/embedding_baselines[_mock].npz"""
+    suffix = "_mock" if mock else ""
+    return Path("schema_snapshots") / contract_id / f"embedding_baselines{suffix}.npz"
 
 
 def _load_env() -> dict:
@@ -58,11 +62,20 @@ def _load_env() -> dict:
 
 
 def embed_sample(texts: list, n: int = 200, model: str = "text-embedding-3-small",
-                 mock: bool = False) -> np.ndarray:
-    sample = texts[:n]
+                 mock: bool = False, drift_seed: int | None = None) -> np.ndarray:
+    # Random sample — spec requires a fresh independent draw on each run.
+    # If fewer than n texts exist, use all of them.
+    if len(texts) <= n:
+        sample = texts
+    else:
+        rng = np.random.default_rng()  # unpredictable seed — genuinely fresh each run
+        idx = rng.choice(len(texts), size=n, replace=False)
+        sample = [texts[i] for i in sorted(idx)]
     if mock:
-        content_hash = hash(tuple(sample[:10]))
-        np.random.seed(abs(content_hash) % (2**31))
+        # Use a fixed seed (42) so mock embeddings are reproducible across runs.
+        # Pass drift_seed to simulate a shifted distribution (e.g. seed=999).
+        seed = drift_seed if drift_seed is not None else 42
+        np.random.seed(seed)
         return np.random.randn(len(sample), 1536).astype(np.float32)
 
     import os
@@ -89,7 +102,9 @@ def embed_sample(texts: list, n: int = 200, model: str = "text-embedding-3-small
 def check_embedding_drift(texts: list,
                           baseline_path: Path = None,
                           threshold: float = EMBEDDING_DRIFT_THRESHOLD,
-                          mock: bool = False) -> dict:
+                          mock: bool = False,
+                          contract_id: str = "week3-document-refinery-extractions",
+                          inject_drift: bool = False) -> dict:
     if len(texts) < 10:
         return {
             "status": "SKIP",
@@ -97,9 +112,11 @@ def check_embedding_drift(texts: list,
         }
 
     if baseline_path is None:
-        baseline_path = EMBEDDING_BASELINE_PATH_MOCK if mock else EMBEDDING_BASELINE_PATH
+        baseline_path = _embedding_baseline_path(contract_id, mock=mock)
 
-    embeddings = embed_sample(texts, mock=mock)
+    # drift_seed=999 produces a centroid far from seed=42 baseline (~0.9 cosine distance)
+    drift_seed = 999 if inject_drift else None
+    embeddings = embed_sample(texts, mock=mock, drift_seed=drift_seed)
     centroid = embeddings.mean(axis=0)
 
     baseline_path = Path(baseline_path)
@@ -119,7 +136,7 @@ def check_embedding_drift(texts: list,
         np.dot(centroid, baseline_centroid)
         / (np.linalg.norm(centroid) * np.linalg.norm(baseline_centroid) + 1e-9)
     )
-    drift_score = float(1.0 - cosine_similarity)
+    drift_score = abs(float(1.0 - cosine_similarity))
 
     return {
         "status": "FAIL" if drift_score > threshold else "PASS",
@@ -276,17 +293,25 @@ def check_output_violation_rate(
 
 def main():
     parser = argparse.ArgumentParser(description="AI Contract Extensions (Extensions 1, 2 & 3)")
-    parser.add_argument("--extractions", required=True, help="Week 3 extractions JSONL")
+    parser.add_argument("--extractions", required=True, help="Extractions JSONL")
     parser.add_argument("--verdicts", required=True, help="Week 2 verdicts JSONL")
     parser.add_argument("--output", required=True, help="Output JSON path")
+    parser.add_argument("--contract-id", default="week3-document-refinery-extractions",
+                        dest="contract_id",
+                        help="Contract ID — determines embedding baseline path")
     parser.add_argument("--mock-embeddings", action="store_true",
                         help="Use mock embeddings (no OpenAI API call)")
+    parser.add_argument("--inject-drift", action="store_true", dest="inject_drift",
+                        help="Simulate embedding drift by using a different random seed "
+                             "(only effective with --mock-embeddings)")
     args = parser.parse_args()
 
     print("Extension 1: checking embedding drift...")
     texts = load_extraction_texts(args.extractions)
-    drift_result = check_embedding_drift(texts, mock=args.mock_embeddings)
-    print(f"  status={drift_result['status']}  texts_collected={len(texts)}")
+    drift_result = check_embedding_drift(texts, mock=args.mock_embeddings,
+                                         contract_id=args.contract_id,
+                                         inject_drift=args.inject_drift)
+    print(f"  status={drift_result['status']}  drift_score={drift_result.get('drift_score', 'N/A')}  texts_collected={len(texts)}")
 
     print("Extension 2: validating prompt inputs...")
     prompt_result = validate_prompt_inputs(args.extractions)

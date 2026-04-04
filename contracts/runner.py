@@ -78,7 +78,9 @@ _INTEGER_DTYPES = {
 
 _VALID_MODES = {"AUDIT", "WARN", "ENFORCE"}
 
-BASELINES_PATH = "schema_snapshots/baselines.json"
+def _baselines_path(contract_id: str) -> str:
+    """Return per-contract baselines path: schema_snapshots/{contract_id}/baselines.json"""
+    return f"schema_snapshots/{contract_id}/baselines.json"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -773,7 +775,7 @@ def _write_baselines(baselines: dict, path: str) -> None:
         json.dump(baselines, fh, indent=2)
 
 
-def write_baseline(df: pd.DataFrame, output_path: str = BASELINES_PATH) -> None:
+def write_baseline(df: pd.DataFrame, output_path: str = "schema_snapshots/baselines.json") -> None:
     """
     Write statistical baselines for all numeric columns in df to output_path.
 
@@ -906,7 +908,7 @@ def run_validation(
 
     snapshot_id = _sha256_file(data_path)
     pk_col      = _find_pk_col(df)
-    baselines   = _load_baselines(BASELINES_PATH)
+    baselines   = _load_baselines(_baselines_path(contract_id))
 
     # ── Run checks in canonical order per CLAUDE.md ───────────────────────────
     all_results: list[dict] = []
@@ -945,9 +947,19 @@ def run_validation(
         if clause.get("minimum") is not None or clause.get("maximum") is not None:
             all_results.append(range_check(df, field, clause, contract_id, pk_col))
 
+    # ── Write baseline before drift so first clean run gets all 26 checks ───────
+    # Gate: only write when no CRITICAL structural failures exist.
+    # write_baseline() is a no-op if the file already exists.
+    critical_structural = [
+        r for r in all_results
+        if r["status"] == "FAIL" and r["severity"] == "CRITICAL"
+    ]
+    if not critical_structural:
+        write_baseline(df, _baselines_path(contract_id))
+
     # ── Statistical drift — every numeric column in the DataFrame ─────────────
-    # Runs after ALL structural checks so it never interferes with baseline gating.
-    # Uses the public check_statistical_drift API (loads baselines_path per call).
+    # Baseline is now guaranteed to exist (written above) on the first clean run,
+    # so drift checks fire on every run, never silently skipped.
     for col in df.columns:
         if not pd.api.types.is_numeric_dtype(df[col]):
             continue
@@ -957,7 +969,7 @@ def run_validation(
         cur_mean = float(numeric.mean())
         cur_std  = float(numeric.std(ddof=1))
         drift_r  = check_statistical_drift(
-            col, cur_mean, cur_std, BASELINES_PATH, contract_id=contract_id
+            col, cur_mean, cur_std, _baselines_path(contract_id), contract_id=contract_id
         )
         if drift_r is not None:
             all_results.append(drift_r)
@@ -971,18 +983,6 @@ def run_validation(
             "cross_field", "cross_field_invariant", "ERROR", str(exc), "no exception",
             "CRITICAL", message=f"Unexpected error in cross_field_invariants: {exc}",
         ))
-
-    # ── Write baseline on first clean run ─────────────────────────────────────
-    # Gate: write only when no CRITICAL structural failures were found.
-    # A violated run (confidence 0-100) will have CRITICAL range failures and
-    # must never overwrite the baseline.  write_baseline() also guards
-    # internally against overwriting an existing file.
-    critical_failures = [
-        r for r in all_results
-        if r["status"] == "FAIL" and r["severity"] == "CRITICAL"
-    ]
-    if not critical_failures:
-        write_baseline(df, BASELINES_PATH)
 
     # ── Assemble report ───────────────────────────────────────────────────────
     passed  = sum(1 for r in all_results if r["status"] == "PASS")

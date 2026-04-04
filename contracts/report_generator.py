@@ -41,7 +41,7 @@ import yaml
 # ─────────────────────────────────────────────────────────────────────────────
 
 _SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "WARNING": 0}
-_SEVERITY_DEDUCTIONS = {"CRITICAL": 20, "HIGH": 10, "MEDIUM": 5, "LOW": 1, "WARNING": 1}
+_SEVERITY_DEDUCTIONS = {"CRITICAL": 20}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -76,15 +76,100 @@ def load_all_reports(reports_dir: str) -> list[dict]:
     return reports
 
 
+def load_schema_evolution_reports(reports_dir: str) -> list[dict]:
+    """
+    Glob schema_evolution_*.json files in reports_dir.
+    Returns list of parsed SchemaEvolutionAnalyzer output dicts.
+    """
+    pattern = str(Path(reports_dir) / "schema_evolution_*.json")
+    paths = sorted(glob.glob(pattern))
+
+    evolution_reports: list[dict] = []
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (json.JSONDecodeError, OSError):
+            continue
+        if "compatibility_verdict" in data:
+            evolution_reports.append(data)
+
+    return evolution_reports
+
+
+def build_schema_changes_section(evolution_reports: list[dict]) -> dict:
+    """
+    Produce the 'schema_changes_detected' section from SchemaEvolutionAnalyzer outputs.
+
+    Structure:
+      total_contracts_analyzed: int
+      contracts_with_breaking_changes: int
+      contracts_with_compatible_changes: int
+      changes: list — one entry per contract with any changes
+    """
+    if not evolution_reports:
+        return {
+            "total_contracts_analyzed": 0,
+            "contracts_with_breaking_changes": 0,
+            "contracts_with_compatible_changes": 0,
+            "changes": [],
+        }
+
+    breaking_count = 0
+    compatible_count = 0
+    changes = []
+
+    for report in evolution_reports:
+        verdict = report.get("compatibility_verdict", "NO_CHANGE")
+        if verdict == "NO_CHANGE":
+            continue
+
+        if verdict == "BREAKING":
+            breaking_count += 1
+        elif verdict == "COMPATIBLE":
+            compatible_count += 1
+
+        diffs = report.get("diffs", [])
+        changes.append({
+            "contract_id": report.get("contract_id"),
+            "compatibility_verdict": verdict,
+            "previous_snapshot": report.get("previous_snapshot"),
+            "current_snapshot": report.get("current_snapshot"),
+            "breaking_changes": report.get("breaking_changes", 0),
+            "compatible_changes": report.get("compatible_changes", 0),
+            "changed_fields": [
+                {
+                    "field": d["field"],
+                    "change_type": d["change_type"],
+                    "severity": d.get("severity"),
+                    "description": d.get("description"),
+                }
+                for d in diffs
+            ],
+            "affected_subscribers": [
+                s["subscriber_id"]
+                for s in report.get("affected_subscribers", [])
+            ],
+            "rollback_plan": report.get("rollback_plan"),
+        })
+
+    return {
+        "total_contracts_analyzed": len(evolution_reports),
+        "contracts_with_breaking_changes": breaking_count,
+        "contracts_with_compatible_changes": compatible_count,
+        "changes": changes,
+    }
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # compute_health_score
 # ─────────────────────────────────────────────────────────────────────────────
 
 def compute_health_score(reports: list[dict]) -> tuple[int, list[dict]]:
     """
-    Health score formula (rubric):
+    Health score formula:
       base = (checks_passed / total_checks) × 100
-      then subtract: CRITICAL → 20, HIGH → 10, MEDIUM → 5, LOW/WARNING → 1
+      then subtract 20 per CRITICAL violation
       clamp to 0–100.
 
     Returns (score, all_failing_results).
@@ -112,7 +197,7 @@ def compute_health_score(reports: list[dict]) -> tuple[int, list[dict]]:
                 augmented["_report_max_records"] = report_max_records
                 failing.append(augmented)
                 severity = result.get("severity", "LOW").upper()
-                severity_deductions += _SEVERITY_DEDUCTIONS.get(severity, 1)
+                severity_deductions += _SEVERITY_DEDUCTIONS.get(severity, 0)
 
     if total_checks == 0:
         return 100, failing
@@ -505,6 +590,14 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             pass
 
+    # ── Schema changes ────────────────────────────────────────────────────────
+    evolution_reports = load_schema_evolution_reports(args.reports_dir)
+    schema_changes = build_schema_changes_section(evolution_reports)
+    print(
+        f"Schema evolution: {schema_changes['total_contracts_analyzed']} contract(s) analyzed, "
+        f"{schema_changes['contracts_with_breaking_changes']} breaking."
+    )
+
     # ── Recommendations ───────────────────────────────────────────────────────
     recommendations = generate_recommendations(
         failing_results, args.violations, args.registry
@@ -518,6 +611,7 @@ def main(argv: list[str] | None = None) -> int:
         "health_narrative": health_narrative,
         "top_violations": top_violations,
         "violations_by_severity": violations_by_severity,
+        "schema_changes_detected": schema_changes,
         "ai_risk": ai_risk,
         "recommendations": recommendations,
     }

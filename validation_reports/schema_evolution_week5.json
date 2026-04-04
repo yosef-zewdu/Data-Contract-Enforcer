@@ -1,0 +1,14 @@
+{
+  "contract_id": "week5-event-records",
+  "analyzed_at": "2026-04-04T19:59:28.641414Z",
+  "previous_snapshot": "20260404_133823.yaml",
+  "current_snapshot": "20260404_195806.yaml",
+  "total_changes": 0,
+  "breaking_changes": 0,
+  "compatible_changes": 0,
+  "compatibility_verdict": "NO_CHANGE",
+  "diffs": [],
+  "migration_checklist": [],
+  "rollback_plan": "To roll back, restore snapshot 20260404_133823.yaml. Copy schema_snapshots/week5-event-records/20260404_133823.yaml over the generated contract in generated_contracts/ and re-run the ValidationRunner.",
+  "affected_subscribers": []
+}

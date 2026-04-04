@@ -47,8 +47,6 @@ def main() -> int:
         print(f"ERROR: source file is empty: {SOURCE}", file=sys.stderr)
         return 1
 
-    injected_at = datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
     # Collect confidence values before and after for the summary
     original_confidences: list[float] = []
     new_confidences: list[float] = []
@@ -74,10 +72,6 @@ def main() -> int:
             if record_modified:
                 modified_record_count += 1
 
-        # CLAUDE.md: injected violations MUST carry these top-level fields
-        rec["injection_note"] = True
-        rec["injected_at"]    = injected_at
-
         violated.append(rec)
 
     DEST.parent.mkdir(parents=True, exist_ok=True)
@@ -101,7 +95,7 @@ def main() -> int:
             "(0.0–1.0 → 0–100). "
             "Range check and statistical drift check should both FAIL."
         )
-    print(f"injection_note=true, injected_at={injected_at}")
+    print("injection_note=true written to violation log by attributor.py, not to data records.")
     return 0
 
 

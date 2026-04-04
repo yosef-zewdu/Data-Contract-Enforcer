@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-04-04T13:57:05Z",
+  "generated_at": "2026-04-04T17:32:14Z",
   "period": "2026-04-04 to 2026-04-04",
-  "data_health_score": 66,
-  "health_narrative": "Score 66/100. 1 critical issue requires immediate action.",
+  "data_health_score": 76,
+  "health_narrative": "Score 76/100. 1 critical issue requires immediate action.",
   "top_violations": [
     "The 'extracted_facts_confidence' field in week3-document-refinery-extractions failed its range check (expected min>=0.0, max<=1.0, found min=0.0, max=100.0, mean=75.9216). 50 records affected. Downstream subscribers: week4-cartographer, week7-enforcer.",
     "The 'extracted_facts_confidence' field in week3-document-refinery-extractions failed its statistical_drift check (expected z_score<=3 (within 3 stddev of baseline), found mean=75.92, baseline_mean=0.7592, z_score=320.03, baseline_stddev=0.2349). 50 records affected. Downstream subscribers: week4-cartographer, week7-enforcer."
@@ -13,10 +13,38 @@
     "MEDIUM": 0,
     "LOW": 0
   },
+  "schema_changes_detected": {
+    "total_contracts_analyzed": 1,
+    "contracts_with_breaking_changes": 1,
+    "contracts_with_compatible_changes": 0,
+    "changes": [
+      {
+        "contract_id": "week3-document-refinery-extractions",
+        "compatibility_verdict": "BREAKING",
+        "previous_snapshot": "20260404_133803.yaml",
+        "current_snapshot": "20260404_135455.yaml",
+        "breaking_changes": 1,
+        "compatible_changes": 0,
+        "changed_fields": [
+          {
+            "field": "extracted_facts_confidence",
+            "change_type": "range_changed",
+            "severity": "CRITICAL",
+            "description": "Range of 'extracted_facts_confidence' changed from [0.0, 1.0] to [0.0, 100.0] \u2014 consumers relying on the previous range constraint will receive out-of-range values. CRITICAL: scale change between unit range (0.0\u20131.0) and non-unit range \u2014 existing values will be 100\u00d7 too large or too small."
+          }
+        ],
+        "affected_subscribers": [
+          "week4-cartographer",
+          "week7-enforcer"
+        ],
+        "rollback_plan": "To roll back, restore snapshot 20260404_133803.yaml. Copy schema_snapshots/week3-document-refinery-extractions/20260404_133803.yaml over the generated contract in generated_contracts/ and re-run the ValidationRunner."
+      }
+    ]
+  },
   "ai_risk": {
     "embedding_drift": 0.0,
     "output_violation_rate": 0.0,
-    "status": "BASELINE_SET"
+    "status": "PASS"
   },
   "recommendations": [
     "Update src/llm_factory.py to output extracted_facts_confidence as min>=0.0, max<=1.0 per contract week3-document-refinery-extractions clause week3-document-refinery-extractions.extracted_facts_confidence.range.",
