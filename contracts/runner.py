@@ -812,7 +812,7 @@ def check_statistical_drift(
     if z_score > 2:
         return _result(
             cid, col_name, "statistical_drift", "WARN",
-            actual, "z_score<=2 (within 2 stddev of baseline)", "MEDIUM",
+            actual, "z_score<=2 (within 2 stddev of baseline)", "WARNING",
             message=f"{col_name} mean drift z_score={z_score:.2f} exceeds 2-stddev warning threshold.",
         )
     return _result(
