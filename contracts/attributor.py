@@ -566,11 +566,11 @@ def _find_producer_files(check_result: dict, repo_root: str) -> list[str]:
     4. Hard fallback: empty list — get_recent_commits will handle it gracefully
     """
     col = check_result.get("column_name", "")
-    # Build keyword set from the column name segments
-    segments = [s for s in col.replace("_", " ").split() if len(s) > 3]
-    # Add domain-specific stems
-    domain_keywords = {"extractor", "extraction", "extract", "fact", "confidence"}
-    keywords = {s.lower() for s in segments} | domain_keywords
+    contract_id = check_result.get("_contract_id", "") or ""
+    # Build keyword set from column name + contract_id segments only — no hardcoded domain terms
+    col_segments = [s for s in col.replace("_", " ").split() if len(s) > 3]
+    cid_segments = [s for s in contract_id.replace("-", " ").split() if len(s) > 3]
+    keywords = {s.lower() for s in col_segments + cid_segments}
 
     root = Path(repo_root)
     src_dirs = [root / "src", root / "app", root]
@@ -629,8 +629,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--violation", required=True,
                         help="Path to validation report JSON (output of runner.py)")
-    parser.add_argument("--lineage", required=True,
-                        help="Path to lineage_snapshots.jsonl")
+    parser.add_argument("--lineage", default=None,
+                        help="Path to lineage_snapshots.jsonl (optional if registry has producer_repo)")
     parser.add_argument("--registry", required=True,
                         help="Path to subscriptions.yaml")
     parser.add_argument("--output", required=True,
@@ -644,21 +644,48 @@ def main(argv: list[str] | None = None) -> int:
     contract_id = report.get("contract_id", "unknown")
     run_ts      = report.get("run_timestamp", datetime.now(tz=timezone.utc).isoformat())
 
-    fails = [r for r in report.get("results", []) if r.get("status") == "FAIL"]
+    fails = [
+        {**r, "_contract_id": contract_id}
+        for r in report.get("results", [])
+        if r.get("status") == "FAIL"
+    ]
     if not fails:
         print("No FAIL results in the validation report — nothing to attribute.")
         return 0
 
-    # ── Load lineage snapshot → get producer repo root ────────────────────────
-    snapshot = _load_lineage_snapshot(args.lineage)
-    repo_root = snapshot.get("codebase_root", "")
+    # ── Load lineage snapshot (optional) ─────────────────────────────────────
+    snapshot = _load_lineage_snapshot(args.lineage) if args.lineage else {}
+    if not args.lineage:
+        print("No --lineage provided; skipping upstream graph traversal.")
+
+    # ── Resolve producer repo root ────────────────────────────────────────────
+    # Priority 1: registry producer_repo for this contract_id
+    # Priority 2: codebase_root from lineage snapshot
+    # Priority 3: cwd fallback
+    repo_root = ""
+    try:
+        with open(args.registry, encoding="utf-8") as fh:
+            reg = yaml.safe_load(fh) or {}
+        for sub in reg.get("subscriptions", []):
+            if sub.get("contract_id") == contract_id and sub.get("producer_repo"):
+                repo_root = sub["producer_repo"]
+                print(f"Producer repo (registry): {repo_root}")
+                break
+    except (OSError, Exception):
+        pass
+
+    if not repo_root:
+        repo_root = snapshot.get("codebase_root", "")
+        if repo_root:
+            print(f"Producer repo (lineage snapshot): {repo_root}")
+
     if not repo_root or not Path(repo_root).is_dir():
         print(
-            f"WARNING: codebase_root '{repo_root}' not found — "
+            f"WARNING: producer repo '{repo_root}' not found — "
             "git blame will return synthetic entries",
             file=sys.stderr,
         )
-        repo_root = str(Path.cwd())  # last-resort fallback only
+        repo_root = str(Path.cwd())
 
     # ── Upstream traversal: reverse-edge BFS to identify producer nodes ─────────
     upstream = upstream_traverse(contract_id, snapshot)
