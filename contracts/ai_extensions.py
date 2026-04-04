@@ -196,7 +196,13 @@ def validate_prompt_inputs(extractions_path: str) -> dict:
 # Extension 3 — LLM Output Schema Violation Rate
 # ---------------------------------------------------------------------------
 
-def check_output_violation_rate(verdicts_path: str) -> dict:
+VIOLATION_LOG_PATH = Path("violation_log/violations.jsonl")
+
+
+def check_output_violation_rate(
+    verdicts_path: str,
+    violation_log_path: Path = VIOLATION_LOG_PATH,
+) -> dict:
     total = 0
     violations = 0
 
@@ -230,6 +236,29 @@ def check_output_violation_rate(verdicts_path: str) -> dict:
         trend = "stable"
 
     status = "WARN" if (trend == "rising" or violation_rate > 0.02) else "PASS"
+
+    if status == "WARN":
+        violation_log_path = Path(violation_log_path)
+        violation_log_path.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "violation_id": str(uuid.uuid4()),
+            "check_id": "ai_extensions.output_violation_rate",
+            "detected_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "blast_radius": {
+                "source": "registry",
+                "direct_subscribers": [],
+                "transitive_nodes": [],
+                "contamination_depth": 0,
+                "note": "output_violation_rate threshold breached on week2 verdict records",
+            },
+            "blame_chain": [],
+            "records_failing": violations,
+            "violation_rate": round(violation_rate, 6),
+            "trend": trend,
+            "severity": "WARNING",
+        }
+        with violation_log_path.open("a") as vfh:
+            vfh.write(json.dumps(entry) + "\n")
 
     return {
         "total_records": total,
