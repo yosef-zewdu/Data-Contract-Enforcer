@@ -706,24 +706,34 @@ def build_dbt_schema(contract: dict) -> dict:
     }
 
 
-def write_contract(contract: dict, output_dir: Path, contract_id: str) -> None:
+def write_contract(
+    contract: dict,
+    output_dir: Path,
+    contract_id: str,
+    snapshot_only: bool = False,
+) -> None:
     """
-    Stage 4: Write the contract to three destinations.
+    Stage 4: Write contract outputs.
 
-    1. Primary contract YAML  → {output_dir}/{filename}.yaml
-    2. Timestamped snapshot   → schema_snapshots/{contract_id}/{YYYYMMDD_HHMMSS}.yaml
-       Directory is created if it doesn't exist.  Timestamp is UTC.
-    3. dbt schema.yml         → {output_dir}/{filename}_dbt.yml
+    snapshot_only=False (default):
+      1. Primary contract YAML  → {output_dir}/{filename}.yaml
+      2. Timestamped snapshot   → schema_snapshots/{contract_id}/{YYYYMMDD_HHMMSS}.yaml
+      3. dbt schema.yml         → {output_dir}/{filename}_dbt.yml
+
+    snapshot_only=True (use when running generator on a second data version for
+    schema evolution diffing — e.g. violated/evolved data):
+      2. Timestamped snapshot only — primary contract and dbt are NOT overwritten.
     """
     filename = contract_id
     yaml_opts: dict = dict(default_flow_style=False, sort_keys=False, allow_unicode=True)
 
-    # 1. Primary contract
-    output_dir.mkdir(parents=True, exist_ok=True)
-    primary_path = output_dir / f"{filename}.yaml"
-    with primary_path.open("w", encoding="utf-8") as fh:
-        yaml.dump(contract, fh, **yaml_opts)
-    print(f"\nContract written  → {primary_path}")
+    # 1. Primary contract — skipped in snapshot_only mode
+    if not snapshot_only:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        primary_path = output_dir / f"{filename}.yaml"
+        with primary_path.open("w", encoding="utf-8") as fh:
+            yaml.dump(contract, fh, **yaml_opts)
+        print(f"\nContract written  → {primary_path}")
 
     # 2. Timestamped snapshot (CLAUDE.md rule: every generator run writes one)
     timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
@@ -734,12 +744,13 @@ def write_contract(contract: dict, output_dir: Path, contract_id: str) -> None:
         yaml.dump(contract, fh, **yaml_opts)
     print(f"Snapshot written  → {snapshot_path}")
 
-    # 3. dbt schema
-    dbt_schema = build_dbt_schema(contract)
-    dbt_path = output_dir / f"{filename}_dbt.yml"
-    with dbt_path.open("w", encoding="utf-8") as fh:
-        yaml.dump(dbt_schema, fh, **yaml_opts)
-    print(f"dbt schema written → {dbt_path}")
+    # 3. dbt schema — skipped in snapshot_only mode
+    if not snapshot_only:
+        dbt_schema = build_dbt_schema(contract)
+        dbt_path = output_dir / f"{filename}_dbt.yml"
+        with dbt_path.open("w", encoding="utf-8") as fh:
+            yaml.dump(dbt_schema, fh, **yaml_opts)
+        print(f"dbt schema written → {dbt_path}")
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -770,6 +781,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output", required=True,
         help="Output directory for generated contract YAML files",
+    )
+    parser.add_argument(
+        "--snapshot-only", action="store_true", dest="snapshot_only",
+        help=(
+            "Write only a timestamped snapshot for schema evolution diffing. "
+            "Does NOT overwrite the primary contract or dbt file. "
+            "Use this when running the generator on evolved/violated data."
+        ),
     )
     args = parser.parse_args(argv)
 
@@ -843,7 +862,14 @@ def main(argv: list[str] | None = None) -> int:
 
     # ── Stage 4: write contract, snapshot, and dbt schema ────────────────────
     print("\nStage 4 — Writing outputs …")
-    write_contract(contract, output_dir=Path(args.output), contract_id=args.contract_id)
+    if args.snapshot_only:
+        print("  --snapshot-only: writing snapshot only, primary contract unchanged.")
+    write_contract(
+        contract,
+        output_dir=Path(args.output),
+        contract_id=args.contract_id,
+        snapshot_only=args.snapshot_only,
+    )
 
     return 0
 
