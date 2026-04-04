@@ -1,0 +1,75 @@
+{
+  "contract_id": "week3-document-refinery-extractions",
+  "analyzed_at": "2026-04-04T13:55:21.046871Z",
+  "previous_snapshot": "20260404_133803.yaml",
+  "current_snapshot": "20260404_135455.yaml",
+  "total_changes": 1,
+  "breaking_changes": 1,
+  "compatible_changes": 0,
+  "compatibility_verdict": "BREAKING",
+  "diffs": [
+    {
+      "field": "extracted_facts_confidence",
+      "change_type": "range_changed",
+      "old_value": {
+        "minimum": 0.0,
+        "maximum": 1.0
+      },
+      "new_value": {
+        "minimum": 0.0,
+        "maximum": 100.0
+      },
+      "compatible": false,
+      "severity": "CRITICAL",
+      "description": "Range of 'extracted_facts_confidence' changed from [0.0, 1.0] to [0.0, 100.0] \u2014 consumers relying on the previous range constraint will receive out-of-range values. CRITICAL: scale change between unit range (0.0\u20131.0) and non-unit range \u2014 existing values will be 100\u00d7 too large or too small."
+    }
+  ],
+  "migration_checklist": [
+    {
+      "step": 1,
+      "action": "Notify affected subscribers before deploying the change",
+      "items": [
+        "Notify week4-cartographer (week4-team@org.com) \u2014 validation_mode=ENFORCE",
+        "Notify week7-enforcer (week7-team@org.com) \u2014 validation_mode=AUDIT"
+      ]
+    },
+    {
+      "step": 2,
+      "action": "Apply or revert the following code changes",
+      "items": [
+        "Revert range of 'extracted_facts_confidence' from [0.0, 100.0] back to [0.0, 1.0], OR update all consumers to accept the new range."
+      ]
+    }
+  ],
+  "rollback_plan": "To roll back, restore snapshot 20260404_133803.yaml. Copy schema_snapshots/week3-document-refinery-extractions/20260404_133803.yaml over the generated contract in generated_contracts/ and re-run the ValidationRunner.",
+  "affected_subscribers": [
+    {
+      "subscriber_id": "week4-cartographer",
+      "contact": "week4-team@org.com",
+      "validation_mode": "ENFORCE",
+      "impacted_fields": [
+        {
+          "field": "extracted_facts_confidence",
+          "registry_field": "extracted_facts.confidence",
+          "reason": "used for node ranking in lineage graph; scale change from 0.0-1.0 to 0-100 inverts the ranking of low-confidence vs high-confidence nodes\n",
+          "change_type": "range_changed",
+          "description": "Range of 'extracted_facts_confidence' changed from [0.0, 1.0] to [0.0, 100.0] \u2014 consumers relying on the previous range constraint will receive out-of-range values. CRITICAL: scale change between unit range (0.0\u20131.0) and non-unit range \u2014 existing values will be 100\u00d7 too large or too small."
+        }
+      ]
+    },
+    {
+      "subscriber_id": "week7-enforcer",
+      "contact": "week7-team@org.com",
+      "validation_mode": "AUDIT",
+      "impacted_fields": [
+        {
+          "field": "extracted_facts_confidence",
+          "registry_field": "extracted_facts.confidence",
+          "reason": "statistical drift baseline is computed over confidence values; scale change from 0.0-1.0 to 0-100 causes the drift detector to flag every record as a 3-sigma outlier and invalidates the stored baseline in schema_snapshots/baselines.json\n",
+          "change_type": "range_changed",
+          "description": "Range of 'extracted_facts_confidence' changed from [0.0, 1.0] to [0.0, 100.0] \u2014 consumers relying on the previous range constraint will receive out-of-range values. CRITICAL: scale change between unit range (0.0\u20131.0) and non-unit range \u2014 existing values will be 100\u00d7 too large or too small."
+        }
+      ]
+    }
+  ]
+}
