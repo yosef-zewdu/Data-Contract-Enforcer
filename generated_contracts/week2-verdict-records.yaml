@@ -1,0 +1,82 @@
+kind: DataContract
+apiVersion: v3.0.0
+id: week2-verdict-records
+info:
+  title: Week2 Verdict Records
+  version: 1.0.0
+  owner: week2-team
+  description: Auto-generated contract for week2-verdict-records. One record per row.
+servers:
+  local:
+    type: local
+    path: outputs/week2/verdicts.jsonl
+    format: jsonl
+terms:
+  usage: Internal inter-system data contract.
+  limitations: confidence must remain in 0.0-1.0 float range.
+schema:
+  verdict_id:
+    type: string
+    format: uuid
+    enum:
+    - 0e7fd44b-2ec8-4565-b667-3a41a62c295d
+    required: true
+    unique: true
+  target_ref:
+    type: string
+    enum:
+    - README.md
+    required: true
+  rubric_id:
+    type: string
+    format: uuid
+    enum:
+    - 3d983e6f70e50453c5f2e4eceaccc6f3c8818a0e22280651a7de407757066ba0
+    required: true
+    unique: true
+  rubric_version:
+    type: string
+    enum:
+    - 1.0.0
+    required: true
+  scores:
+    type: string
+    required: true
+  overall_verdict:
+    type: string
+    enum:
+    - PASS
+    required: true
+  overall_score:
+    type: number
+    required: true
+    distribution_warning: 'Suspicious distribution: mean=4.8 is near boundary (>0.99
+      or <0.01). Verify scale is correct — possible 0/1 flag or miscalibrated probability.'
+  confidence:
+    type: number
+    minimum: 0.0
+    maximum: 1.0
+    description: Confidence score. MUST be float 0.0-1.0. BREAKING CHANGE if changed
+      to 0-100 scale. Statistical drift check will catch scale change even if type
+      check passes.
+    required: true
+  evaluated_at:
+    type: string
+    format: date-time
+    enum:
+    - '2026-03-01T00:00:00Z'
+    required: true
+quality:
+  type: SodaChecks
+  specification:
+    checks for records:
+    - missing_count(verdict_id) = 0
+    - duplicate_count(verdict_id) = 0
+    - row_count >= 1
+lineage:
+  upstream: []
+  downstream_nodes_from_lineage: []
+  registry_subscribers:
+  - week7-enforcer
+  note: Blast radius uses registry_subscribers as primary source. downstream_nodes_from_lineage
+    is enrichment only.
