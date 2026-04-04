@@ -392,7 +392,63 @@ def datetime_format_check(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Check 6 — range_check  (primary detector for confidence 0-100 scale change)
+# Check 6 — pattern_check  (regex pattern constraint from contract clause)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def pattern_check(
+    df: pd.DataFrame,
+    field: str,
+    clause: dict,
+    contract_id: str,
+    pk_col: str | None,
+) -> dict:
+    """
+    Validate non-null values against the regex pattern declared in clause["pattern"].
+
+    Samples up to 500 rows for performance; estimates total failures by rate.
+    Severity is HIGH — a pattern violation means the field's format has changed,
+    which is a structural breaking change (e.g. git_commit no longer 40-char hex,
+    or event_type no longer PascalCase).
+    """
+    pattern = clause.get("pattern", "")
+    cid      = _check_id(contract_id, field, "pattern")
+    expected = f"matches pattern {pattern}"
+
+    if field not in df.columns:
+        return _missing(contract_id, field, "pattern")
+    try:
+        compiled = re.compile(pattern)
+        non_null = df[field].dropna().astype(str)
+        sample   = non_null.head(500)
+        n        = len(sample)
+        if n == 0:
+            return _result(cid, field, "pattern", "WARN",
+                           "no non-null values", expected, "HIGH",
+                           message=f"{field} has no non-null values to validate pattern.")
+
+        bad_sample = sample[~sample.str.match(compiled)]
+        bad_n      = int(len(bad_sample))
+        if bad_n == 0:
+            return _result(cid, field, "pattern", "PASS",
+                           f"all {n} sampled values match {pattern}", expected, "HIGH",
+                           message=f"{field}: {n} sampled values all match pattern.")
+
+        fail_rate = bad_n / n
+        estimated = int(round(fail_rate * len(non_null)))
+        bad_mask  = df[field].notna() & ~df[field].astype(str).str.match(compiled)
+        return _result(cid, field, "pattern", "FAIL",
+                       f"{bad_n}/{n} sampled values fail pattern; estimated {estimated} total",
+                       expected, "HIGH", records_failing=estimated,
+                       sample_failing=_sample_ids(df, bad_mask, pk_col),
+                       message=f"{field}: {bad_n}/{n} sampled values do not match {pattern}. "
+                               f"Sample failures: {list(bad_sample.head(3))}.")
+    except Exception as exc:  # noqa: BLE001
+        return _result(cid, field, "pattern", "ERROR", str(exc), expected, "HIGH",
+                       message=f"Unexpected error in pattern check: {exc}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Check 7 — range_check  (primary detector for confidence 0-100 scale change)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def range_check(
@@ -881,7 +937,11 @@ def run_validation(
         if clause.get("format") == "date-time":
             all_results.append(datetime_format_check(df, field, clause, contract_id, pk_col))
 
-        # 6. range  ← PRIMARY check for confidence scale change
+        # 6. pattern
+        if clause.get("pattern"):
+            all_results.append(pattern_check(df, field, clause, contract_id, pk_col))
+
+        # 7. range  ← PRIMARY check for confidence scale change
         if clause.get("minimum") is not None or clause.get("maximum") is not None:
             all_results.append(range_check(df, field, clause, contract_id, pk_col))
 
