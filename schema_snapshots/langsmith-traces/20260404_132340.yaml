@@ -1,0 +1,86 @@
+kind: DataContract
+apiVersion: v3.0.0
+id: langsmith-traces
+info:
+  title: Langsmith Traces
+  version: 1.0.0
+  owner: platform-team
+  description: Auto-generated contract for langsmith-traces. One record per row.
+servers:
+  local:
+    type: local
+    path: outputs/traces/runs.jsonl
+    format: jsonl
+terms:
+  usage: Internal inter-system data contract.
+  limitations: Field types and formats must not change without a contract version
+    bump.
+schema:
+  id:
+    type: string
+    required: true
+  name:
+    type: string
+    required: true
+  run_type:
+    type: string
+    enum:
+    - tool
+    - chain
+    - llm
+    required: true
+  inputs:
+    type: string
+    required: true
+  outputs:
+    type: string
+    required: true
+  error:
+    type: string
+  start_time:
+    type: string
+    required: true
+  end_time:
+    type: string
+    required: true
+  total_tokens:
+    type: integer
+    required: true
+  prompt_tokens:
+    type: integer
+    required: true
+  completion_tokens:
+    type: integer
+    required: true
+  total_cost:
+    type: number
+    required: true
+    minimum: 0.0
+    distribution_warning: 'Suspicious distribution: mean=0 is near boundary (>0.99
+      or <0.01). Verify scale is correct — possible 0/1 flag or miscalibrated probability.'
+  tags:
+    type: string
+    required: true
+  parent_run_id:
+    type: string
+    format: uuid
+  session_id:
+    type: string
+    format: uuid
+    enum:
+    - 292c9553-099b-4ede-87c7-f27458a1c01e
+    required: true
+quality:
+  type: SodaChecks
+  specification:
+    checks for traces:
+    - missing_count(session_id) = 0
+    - duplicate_count(session_id) = 0
+    - row_count >= 1
+lineage:
+  upstream: []
+  downstream_nodes_from_lineage: []
+  registry_subscribers:
+  - week7-enforcer
+  note: Blast radius uses registry_subscribers as primary source. downstream_nodes_from_lineage
+    is enrichment only.

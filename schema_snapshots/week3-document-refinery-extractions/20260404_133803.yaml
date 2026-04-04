@@ -1,0 +1,94 @@
+kind: DataContract
+apiVersion: v3.0.0
+id: week3-document-refinery-extractions
+info:
+  title: Week3 Document Refinery Extractions
+  version: 1.0.0
+  owner: week3-team
+  description: Auto-generated contract for week3-document-refinery-extractions. Schema
+    reflects records flattened on the 'extracted_facts' array field. Column names
+    prefixed 'extracted_facts_' correspond to nested item fields.
+servers:
+  local:
+    type: local
+    path: outputs/week3/extractions.jsonl
+    format: jsonl
+terms:
+  usage: Internal inter-system data contract.
+  limitations: confidence must remain in 0.0-1.0 float range.
+schema:
+  doc_id:
+    type: string
+    format: uuid
+    required: true
+  source_path:
+    type: string
+    required: true
+  source_hash:
+    type: string
+    required: true
+  entities:
+    type: string
+    required: true
+  extraction_model:
+    type: string
+    pattern: ^(claude|gpt|qwen|docling|week3)-
+    required: true
+  processing_time_ms:
+    type: integer
+    required: true
+  token_count:
+    type: string
+    required: true
+  extracted_at:
+    type: string
+    format: date-time
+    required: true
+  extracted_facts_fact_id:
+    type: string
+    format: uuid
+    required: true
+    unique: true
+  extracted_facts_text:
+    type: string
+    required: true
+  extracted_facts_entity_refs:
+    type: string
+    required: true
+  extracted_facts_confidence:
+    type: number
+    minimum: 0.0
+    maximum: 1.0
+    description: Confidence score. MUST be float 0.0-1.0. BREAKING CHANGE if changed
+      to 0-100 scale. Statistical drift check will catch scale change even if type
+      check passes.
+    required: true
+  extracted_facts_page_ref:
+    type: number
+    distribution_warning: 'Suspicious distribution: mean=1 is near boundary (>0.99
+      or <0.01). Verify scale is correct — possible 0/1 flag or miscalibrated probability.'
+  extracted_facts_source_excerpt:
+    type: string
+    enum:
+    - Extraction via Strategy B
+    - Extraction via Strategy C
+    - Extraction via Strategy A
+    - Page 0 extraction via Strategy C
+    - Page 1 extraction via Strategy C
+    - Page 2 extraction via Strategy C
+    required: true
+quality:
+  type: SodaChecks
+  specification:
+    checks for extractions:
+    - missing_count(extracted_facts_fact_id) = 0
+    - duplicate_count(extracted_facts_fact_id) = 0
+    - row_count >= 1
+lineage:
+  upstream: []
+  downstream_nodes_from_lineage: []
+  registry_subscribers:
+  - week4-cartographer
+  - week7-enforcer
+  note: Blast radius uses registry_subscribers as primary source. downstream_nodes_from_lineage
+    is enrichment only.
