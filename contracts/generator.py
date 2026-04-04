@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +42,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import yaml
+
+try:
+    import anthropic as _anthropic
+    _ANTHROPIC_AVAILABLE = True
+except ImportError:
+    _ANTHROPIC_AVAILABLE = False
 
 
 
@@ -201,6 +208,112 @@ def profile_column(series: pd.Series, col_name: str) -> dict:
     return profile
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Baseline write (generator-side, mirrors runner.py write_baseline)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_GENERATOR_BASELINES_PATH = "schema_snapshots/baselines.json"
+
+
+def _write_generator_baseline(
+    profiles: list[dict],
+    path: str = _GENERATOR_BASELINES_PATH,
+) -> None:
+    """
+    Write mean/stddev per numeric column to schema_snapshots/baselines.json.
+
+    No-op if the file already exists (baselines must never be overwritten by a
+    violated run).  Called from main() after profiling clean data.
+    """
+    p = Path(path)
+    if p.exists():
+        return
+
+    columns: dict[str, Any] = {}
+    for prof in profiles:
+        stats = prof.get("stats")
+        if stats and stats.get("std") is not None:
+            columns[prof["name"]] = {
+                "mean":   stats["mean"],
+                "stddev": stats["std"],
+                "min":    stats["min"],
+                "max":    stats["max"],
+            }
+
+    if not columns:
+        return
+
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "written_at": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    payload.update(columns)
+    with p.open("w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    print(f"Generator baseline written → {path} for {len(columns)} numeric columns")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# LLM annotation for ambiguous columns
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _is_ambiguous_column(profile: dict) -> bool:
+    """
+    Return True for string columns whose semantics cannot be inferred from
+    name or cardinality alone — these are candidates for LLM annotation.
+
+    Excluded: numeric types, UUID columns (_id suffix), timestamp columns
+    (_at suffix), low-cardinality enums (cardinality ≤ 8), extraction_model.
+    """
+    col  = profile["name"]
+    if profile["dtype"] != "object":
+        return False
+    if col.endswith("_id") or col.endswith("_at"):
+        return False
+    if "extraction_model" in col:
+        return False
+    if profile["cardinality_estimate"] <= 8:
+        return False  # handled by enum rule
+    return True
+
+
+def llm_annotate_column(profile: dict) -> str | None:
+    """
+    Call Claude Haiku to produce a one-sentence semantic description for an
+    ambiguous column.  Returns None when Anthropic is unavailable or the
+    ANTHROPIC_API_KEY env var is absent.
+    """
+    if not _ANTHROPIC_AVAILABLE:
+        return None
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key:
+        return None
+
+    try:
+        client = _anthropic.Anthropic(api_key=api_key)
+        prompt = (
+            "You are annotating a data contract schema. "
+            "Given the column profile below, write exactly one sentence "
+            "describing what this field likely contains and any data quality "
+            "constraints that should apply.\n\n"
+            f"Column name: {profile['name']}\n"
+            f"dtype: {profile['dtype']}\n"
+            f"null_fraction: {profile['null_fraction']}\n"
+            f"cardinality: {profile['cardinality_estimate']}\n"
+            f"sample_values: {profile['sample_values'][:3]}\n\n"
+            "Respond with one sentence only."
+        )
+        msg = client.messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=100,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        return msg.content[0].text.strip()
+    except Exception as exc:  # noqa: BLE001
+        print(f"  LLM annotation failed for {profile['name']}: {exc}", file=sys.stderr)
+        return None
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # STAGE 2 — Profile to Bitol clause translation
 # ═════════════════════════════════════════════════════════════════════════════
@@ -301,6 +414,16 @@ def column_to_clause(profile: dict) -> dict:
     # Rule 5 — non-nullable → required
     if profile["null_fraction"] == 0.0:
         clause["required"] = True
+
+    # Rule 6 — suspicious distribution: mean near boundary for numeric columns
+    if bitol_type == "number":
+        mean = profile.get("stats", {}).get("mean")
+        if mean is not None and (mean > 0.99 or mean < 0.01):
+            clause["distribution_warning"] = (
+                f"Suspicious distribution: mean={mean:.4g} is near boundary "
+                f"(>0.99 or <0.01). Verify scale is correct — possible 0/1 flag "
+                f"or miscalibrated probability."
+            )
 
     return clause
 
@@ -661,6 +784,10 @@ def main(argv: list[str] | None = None) -> int:
 
     profiles = [profile_column(df[col], col) for col in df.columns]
 
+    # ── Write statistical baseline (first clean run only) ────────────────────
+    print("\nWriting generator baseline …")
+    _write_generator_baseline(profiles)
+
     # ── Stage 2: build contract ──────────────────────────────────────────────
     contract = build_contract(
         profiles,
@@ -679,6 +806,18 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         print(f"  {clause_count} schema clauses generated (≥ 8 ✓)")
+
+    # ── LLM annotation for ambiguous columns ─────────────────────────────────
+    ambiguous = [p for p in profiles if _is_ambiguous_column(p)]
+    if ambiguous:
+        print(f"\nLLM annotation — {len(ambiguous)} ambiguous column(s) …")
+        for prof in ambiguous:
+            annotation = llm_annotate_column(prof)
+            if annotation:
+                contract["schema"][prof["name"]]["description"] = annotation
+                print(f"  {prof['name']}: {annotation[:80]}")
+    else:
+        print("\nLLM annotation — no ambiguous columns detected.")
 
     # ── Stage 3: inject lineage context ──────────────────────────────────────
     print("\nStage 3 — Lineage context injection …")
