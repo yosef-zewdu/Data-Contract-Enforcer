@@ -181,17 +181,36 @@ def classify_change(field: str, old_clause: dict | None, new_clause: dict | None
 
     range_changed = (old_min != new_min) or (old_max != new_max)
     if range_changed:
+        # Detect narrow-type scale change (e.g. float 0.0–1.0 → 0–100).
+        # If one bound set is a unit range [0, 1] and the other is not, this is
+        # a catastrophic scale change — classify as CRITICAL breaking.
+        def _is_unit_range(mn, mx) -> bool:
+            try:
+                return float(mn) >= 0.0 and float(mx) <= 1.0
+            except (TypeError, ValueError):
+                return False
+
+        old_unit = _is_unit_range(old_min, old_max)
+        new_unit = _is_unit_range(new_min, new_max)
+        is_scale_change = old_unit != new_unit  # one side is unit-range, the other is not
+
+        severity = "CRITICAL" if is_scale_change else "BREAKING"
+        extra = (
+            " CRITICAL: scale change between unit range (0.0–1.0) and non-unit range"
+            " — existing values will be 100× too large or too small."
+            if is_scale_change else ""
+        )
         return {
             "field": field,
             "change_type": "range_changed",
             "old_value": {"minimum": old_min, "maximum": old_max},
             "new_value": {"minimum": new_min, "maximum": new_max},
             "compatible": False,
-            "severity": "BREAKING",
+            "severity": severity,
             "description": (
                 f"Range of '{field}' changed from [{old_min}, {old_max}] "
                 f"to [{new_min}, {new_max}] — consumers relying on the previous "
-                "range constraint will receive out-of-range values."
+                f"range constraint will receive out-of-range values.{extra}"
             ),
         }
 
