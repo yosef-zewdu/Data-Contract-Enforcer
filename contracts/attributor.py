@@ -182,6 +182,17 @@ def compute_transitive_depth(
 _GIT_FORMAT = "%H|%ae|%ai|%s"   # hash | author_email | author_date_iso | subject
 
 
+def is_tracked_by_git(file_path: str, repo_root: str) -> bool:
+    """Return True if file_path is tracked by git in repo_root (not untracked/gitignored)."""
+    result = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", file_path],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode == 0
+
+
 def get_recent_commits(
     file_path: str,
     repo_root: str,
@@ -624,6 +635,9 @@ def main(argv: list[str] | None = None) -> int:
 
         all_commits: list[dict] = []
         for file_path in producer_files:
+            if not is_tracked_by_git(file_path, repo_root):
+                print(f"  Skipping untracked/gitignored file: {file_path}")
+                continue
             commits = get_recent_commits(file_path, repo_root, days=14)
             # Attach file_path to each commit so write_violation can include it
             for c in commits:
