@@ -1,0 +1,26 @@
+{
+  "generated_at": "2026-04-04T13:57:05Z",
+  "period": "2026-04-04 to 2026-04-04",
+  "data_health_score": 66,
+  "health_narrative": "Score 66/100. 1 critical issue requires immediate action.",
+  "top_violations": [
+    "The 'extracted_facts_confidence' field in week3-document-refinery-extractions failed its range check (expected min>=0.0, max<=1.0, found min=0.0, max=100.0, mean=75.9216). 50 records affected. Downstream subscribers: week4-cartographer, week7-enforcer.",
+    "The 'extracted_facts_confidence' field in week3-document-refinery-extractions failed its statistical_drift check (expected z_score<=3 (within 3 stddev of baseline), found mean=75.92, baseline_mean=0.7592, z_score=320.03, baseline_stddev=0.2349). 50 records affected. Downstream subscribers: week4-cartographer, week7-enforcer."
+  ],
+  "violations_by_severity": {
+    "CRITICAL": 1,
+    "HIGH": 1,
+    "MEDIUM": 0,
+    "LOW": 0
+  },
+  "ai_risk": {
+    "embedding_drift": 0.0,
+    "output_violation_rate": 0.0,
+    "status": "BASELINE_SET"
+  },
+  "recommendations": [
+    "Update src/llm_factory.py to output extracted_facts_confidence as min>=0.0, max<=1.0 per contract week3-document-refinery-extractions clause week3-document-refinery-extractions.extracted_facts_confidence.range.",
+    "Update src/llm_factory.py to output extracted_facts_confidence as z_score<=3 (within 3 stddev of baseline) per contract week3-document-refinery-extractions clause week3-document-refinery-extractions.extracted_facts_confidence.statistical_drift.",
+    "Add contracts/runner.py as a required CI step before any Week 3 deployment to prevent confidence scale violations in outputs/week3/extractions_violated.jsonl from reaching production."
+  ]
+}
