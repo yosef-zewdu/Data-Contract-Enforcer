@@ -4,6 +4,7 @@ subscriptions:
   # target_ref in every verdict_record points back to a code_refs[].file from
   # an intent record; this is the Week 1 → Week 2 cross-record foreign key.
   - contract_id: week1-intent-records
+    producer_repo: /home/yosef/Desktop/intensive/Roo-Code
     subscriber_id: week2-digital-courtroom
     subscriber_team: week2
     fields_consumed: [intent_id, description, code_refs, governance_tags]
@@ -25,6 +26,7 @@ subscriptions:
   # The AI Extensions output schema violation rate check monitors overall_verdict.
   # overall_score is cross-validated arithmetically against scores[].score.
   - contract_id: week2-verdict-records
+    producer_repo: /home/yosef/Desktop/intensive/DigitalCourtroom
     subscriber_id: week7-enforcer
     subscriber_team: week7
     fields_consumed: [verdict_id, overall_verdict, overall_score, confidence, evaluated_at]
@@ -48,6 +50,7 @@ subscriptions:
   # Stable, production dependency. doc_id and confidence drive node construction
   # and ranking in the lineage graph.
   - contract_id: week3-document-refinery-extractions
+    producer_repo: /home/yosef/Desktop/intensive/DocumentIntelligenceRefinery
     subscriber_id: week4-cartographer
     subscriber_team: week4
     fields_consumed: [doc_id, extracted_facts, extraction_model]
@@ -68,6 +71,7 @@ subscriptions:
   # The enforcer runs statistical drift checks over confidence and uses source_hash
   # as the snapshot deduplication key.
   - contract_id: week3-document-refinery-extractions
+    producer_repo: /home/yosef/Desktop/intensive/DocumentIntelligenceRefinery
     subscriber_id: week7-enforcer
     subscriber_team: week7
     fields_consumed: [doc_id, source_hash, extracted_facts, entities, extraction_model, extracted_at]
@@ -90,6 +94,7 @@ subscriptions:
   # Stable dependency. Lineage graph is used for blame-chain attribution and
   # transitive blast-radius computation.
   - contract_id: week4-lineage-snapshots
+    producer_repo: /home/yosef/Desktop/intensive/brownfieldcartographer
     subscriber_id: week7-enforcer
     subscriber_team: week7
     fields_consumed: [snapshot_id, git_commit, nodes, edges, captured_at]
@@ -118,6 +123,7 @@ subscriptions:
   # Stable dependency. Event fields drive the enforcer's sequence monotonicity
   # check and the event-type breakdown in the report.
   - contract_id: week5-event-records
+    producer_repo: /home/yosef/Desktop/intensive/LedgerEventstore
     subscriber_id: week7-enforcer
     subscriber_team: week7
     fields_consumed: [event_id, event_type, aggregate_id, sequence_number, metadata, schema_version, occurred_at, recorded_at]
