@@ -164,7 +164,21 @@ python contracts/attributor.py \
 
 ### Phase 4 — Detect schema evolution
 
-Diffs the two most recent snapshots for a contract and classifies breaking vs compatible changes:
+First produce a second snapshot from the evolved data without overwriting the canonical contract:
+
+```bash
+python contracts/generator.py \
+  --source outputs/week3/extractions_violated.jsonl \
+  --contract-id week3-document-refinery-extractions \
+  --lineage outputs/week4/lineage_snapshots.jsonl \
+  --registry contract_registry/subscriptions.yaml \
+  --output generated_contracts/ \
+  --snapshot-only
+```
+
+`--snapshot-only` writes only the timestamped snapshot to `schema_snapshots/`. The primary contract in `generated_contracts/` is **not** overwritten.
+
+Then diff the two snapshots:
 
 ```bash
 python contracts/schema_analyzer.py \
