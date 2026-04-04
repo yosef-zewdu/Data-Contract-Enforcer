@@ -1,76 +1,74 @@
 kind: DataContract
 apiVersion: v3.0.0
-id: week5-extractions
+id: week5-event-records
 info:
-  title: Week5 Extractions
+  title: Week5 Event Records
   version: 1.0.0
-  owner: data-team
-  description: Auto-generated contract for outputs/week5/events.jsonl
+  owner: week5-team
+  description: Auto-generated contract for week5-event-records. One record per row.
 servers:
   local:
     type: local
     path: outputs/week5/events.jsonl
     format: jsonl
+terms:
+  usage: Internal inter-system data contract.
+  limitations: Field types and formats must not change without a contract version
+    bump.
 schema:
   event_id:
     type: string
-    required: true
     format: uuid
-    pattern: ^[0-9a-f-]{36}$
+    required: true
+    unique: true
   event_type:
     type: string
+    pattern: ^[A-Z][a-zA-Z]+$
     required: true
   aggregate_id:
     type: string
+    format: uuid
     required: true
   aggregate_type:
     type: string
-    required: true
     enum:
     - Agent
-    - Document
     - DocumentPackage
+    - Document
+    required: true
   sequence_number:
     type: integer
     required: true
   payload:
-    type: object
+    type: string
     required: true
   metadata:
-    type: object
+    type: string
     required: true
   schema_version:
     type: string
-    required: true
     enum:
     - '1.0'
     - '2.0'
+    required: true
   occurred_at:
     type: string
-    required: true
     format: date-time
+    required: true
   recorded_at:
     type: string
-    required: true
     format: date-time
+    required: true
 quality:
   type: SodaChecks
   specification:
-    checks for week5-extractions:
+    checks for records:
     - missing_count(event_id) = 0
     - duplicate_count(event_id) = 0
-    - missing_count(event_type) = 0
-    - missing_count(aggregate_id) = 0
-    - missing_count(aggregate_type) = 0
-    - missing_count(sequence_number) = 0
-    - missing_count(payload) = 0
-    - missing_count(metadata) = 0
-    - missing_count(schema_version) = 0
-    - missing_count(occurred_at) = 0
-    - missing_count(recorded_at) = 0
+    - row_count >= 1
 lineage:
   upstream: []
-  downstream: []
-llm_annotations:
-  event_type: This column categorizes the
-  aggregate_id: The aggregate_id column represents
+  downstream_nodes_from_lineage: []
+  registry_subscribers: []
+  note: Blast radius uses registry_subscribers as primary source. downstream_nodes_from_lineage
+    is enrichment only.
