@@ -44,15 +44,6 @@ schema:
     type: string
     format: date-time
     required: true
-  injection_note:
-    type: boolean
-    required: true
-  injected_at:
-    type: string
-    format: date-time
-    enum:
-    - '2026-04-03T11:57:18Z'
-    required: true
   extracted_facts_fact_id:
     type: string
     format: uuid
@@ -72,8 +63,12 @@ schema:
       to 0-100 scale. Statistical drift check will catch scale change even if type
       check passes.
     required: true
+    distribution_warning: 'Suspicious distribution: mean=75.92 is near boundary (>0.99
+      or <0.01). Verify scale is correct — possible 0/1 flag or miscalibrated probability.'
   extracted_facts_page_ref:
     type: number
+    distribution_warning: 'Suspicious distribution: mean=1 is near boundary (>0.99
+      or <0.01). Verify scale is correct — possible 0/1 flag or miscalibrated probability.'
   extracted_facts_source_excerpt:
     type: string
     enum:

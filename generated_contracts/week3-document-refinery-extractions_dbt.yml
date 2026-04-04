@@ -29,15 +29,6 @@ models:
   - name: extracted_at
     tests:
     - not_null
-  - name: injection_note
-    tests:
-    - not_null
-  - name: injected_at
-    tests:
-    - not_null
-    - accepted_values:
-        values:
-        - '2026-04-03T11:57:18Z'
   - name: extracted_facts_fact_id
     tests:
     - not_null
